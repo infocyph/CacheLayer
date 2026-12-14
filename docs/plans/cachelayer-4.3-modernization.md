@@ -1,0 +1,366 @@
+# CacheLayer 4.3 — master modernization, consistency and resource-efficiency plan
+
+Status: **PLANNED — implementation not started.** Target: 4.3 additive release; reassess at P00/P01 and on any proposed incompatible contract. A 5.0 decision is required before breaking storage formats, adapter interfaces, default consistency or public atomic behavior. No version bump, merge, tag, release or PR authorized by this plan-only commit.
+
+Repository: infocyph/CacheLayer only. Branch: `feature/cachelayer-4.3` from `main` at `daee641ed25f974a74ac28bad8f2c0e3afbf8a88`. Latest published release observed: 4.2 (2026-11-28). Engineering authority: [PHPForge Engineering Principles](https://github.com/infocyph/PHPForge/blob/main/resources/engineering-principles.md). Review current authoritative revision, repository instructions and installed tooling before implementation; record rule dispositions and recheck at phase boundaries.
+
+## 1. Objective and non-negotiable engineering constraints
+
+Develop a feature-rich, resource-light, secure PHP cache infrastructure library. Compete with Symfony Cache, Illuminate Cache and native backends on useful functionality, sustained successful throughput, resource consumption, interoperability and explicit correctness. Fastest/most secure/most feature-rich are objectives, not established facts; prove scoped claims with reproducible measurements and native/adversarial evidence.
+
+- Correctness, security, explicit contracts, integrity and operational stability first; maximize sustained successful RPM inside hard resource and capacity budgets. Performance first, then safe scalability. For equal useful throughput prefer lower CPU, allocations, memory, network I/O, filesystem I/O, connections, and complexity. Never weaken correctness to win a benchmark or shrink source.
+- **Dependency freeze:** preserve exact Composer package and extension declarations/constraints in require, require-dev and suggest, including all existing optional integrations. Baseline composer.json blob `549c72888a6b18b40b16c7617e557a04d66df474`. PHP >=8.4, opis/closure ^4.5, psr/cache ^3.0, psr/simple-cache ^3.0; dev PHPForge dev-main@dev, Runwire ^4.0.1 and mongodb/mongodb *; preserve full suggestion set verbatim. No new mandatory, optional or dev package, extension, substituted dependency or vendored workaround. Prefer entire composer.json unchanged, except explicitly authorized housekeeping (e.g. removal of obsolete skip policy after proof, not dependency changes). Check declarations against baseline in CI. Record resolved dependencies; comparison fixtures may install reference packages in isolated external manifests only, never CacheLayer's graph.
+- PHP >=8.4; qualification across PHP 8.4/8.5/8.6 and existing backend/extension matrix. Modern supported backend versions with actual capability/driver checks. No new backend driver merely for parity. Existing adapters and contracts remain supported unless an explicitly approved major-release change says otherwise. Unsupported guarantees must fail explicitly, not use racy emulation.
+- Source budget: preferred 650–900 KB or smaller where justified, proposed upper cap 1,200,000 bytes of tracked production PHP under src/ (decimal units). Aim for under 1 MB. Measure archive/installed/dependency/loaded-code footprint separately. Count all production code regardless of placement; no shifting code outside src to evade cap. Do not sacrifice useful functionality, test coverage or security to meet cosmetic metrics. Budget exceptions need explicit approval; these are planning targets, not predictions.
+- Consolidate before expansion; one canonical implementation for each true semantic operation, but preserve distinct native guarantees. No mandatory serialization work, metrics, reflection, cache metadata lookup, network round trip, backend startup or coordination for features not used unless required by an existing contract. Reuse native facilities and simple structures; benchmark alternatives before specialized eviction/fencing/index structures.
+- Preserve separation: ordinary disposable Cache (PSR-6/16), optional atomic coordination, Node Cache (APCu L1 + SQLite L2), Cluster Cache (durable invalidation only), AtomicCounters (distinct keyspace/contract), process/request-owned memoization. No merging incompatible consistency models into one generic abstraction. Explicit authority/scope/expiration/ownership and failure contracts.
+- Preserve HMAC and storage identity binding, default closure/object restrictions, bounded decode, strict input validation and private filesystem ownership; distinguish integrity from confidentiality. Use xxh128/xxh3 for non-security fingerprints only where identity/collision semantics permit; SHA3-256 for cryptographic digest use where appropriate. Retain existing HMAC-SHA256 and authenticated formats until a separately justified compatible migration; keyed integrity requires proper MAC and constant-time verification. No weakened crypto or key/token randomness for speed.
+- No Redis-compatible server, consensus, distributed value replication, queue, HTTP caching framework, authentication/session/rate-limit business rules, independent background workers, automatic primary promotion, serialization framework, gratuitous adapters or aliases. Runwire/host owns execution; CacheLayer does not start workers. No false async for synchronous backend calls. No failover to independent stores for locks, claims, authentication state or counters.
+- Work in CacheLayer only. DBLayer 7.0, Foundation, Webrick, ArrayKit, Runwire and other consumers may be read-only contract or representative workload references; no external repository changes or Composer bumps. Preserve DBLayer's existing ^4.2 range for 4.3. Document external blockers instead of changing other projects.
+- GitHub Actions only for qualification/execution; Ubuntu-latest where supported, concurrency cancellation, no duplicate triggers for the same workload. Retain QA, analysis, security, PSR tests, documentation and native verification. Nonessential smokes/performance may be deferred explicitly in early non-hot-path batches, not omitted from release qualification; hot-path architecture changes require representative measurement. Do not suppress, weaken or fabricate checks, or extend skip rules to mask failures.
+- Rolling batches: one coherent batch = one commit including tracker updates. Review cohesive boundaries; broad sweeps can cover 50+ files where sensible, not artificially padded. Resolve failures at root cause, proceed with independent work when feasible, no repeated completed batches. Exact-head evidence; no auto-merge or release without approval.
+
+## 2. Pinned baseline and competitive context
+
+| Measure | Baseline |
+| --- | --- |
+| Main commit | daee641ed25f974a74ac28bad8f2c0e3afbf8a88 |
+| Latest observed release | 4.2 |
+| Production PHP source | 547,634 bytes; 118 files |
+| Total tracked file contents | 1,278,237 bytes |
+| Cache core/adapters/locks/tiering | 376,336 bytes |
+| Cluster | 70,104 bytes |
+| Node | 48,784 bytes |
+| Integration | 13,292 bytes |
+| Support | 12,868 bytes |
+| Memoization | 12,011 bytes |
+| Counters | 7,910 bytes |
+| Serializer | 3,605 bytes |
+| Exceptions/functions | 2,724 bytes |
+| Composer blob | 549c72888a6b18b40b16c7617e557a04d66df474 |
+
+Prior comparative source snapshots: Symfony Cache 8.1 at 266d74db0fd9e41b4ffbb5f7fd5d22bbfe9abbb6 (567,092 bytes, 84 PHP files), Illuminate Cache 13.x at ad164560e001e715f87c60a0c64962b1131e203a (251,630 bytes, 66 files), Laminas Cache core at 319891c09960521dcb534173f595fdb68d6c7660 (187,928 bytes, 75 files). These exclude test/benchmark directories and external dependencies, not equivalent installed footprints or performance. Symfony provides useful early-expiration, marshalling and Redis tag-aware/chain references; Illuminate provides stale-while-revalidate, cache memoization and failover references. Laminas splits adapter packages. Use [Symfony Cache](https://github.com/symfony/cache), [Illuminate Cache](https://github.com/illuminate/cache), [Laminas Cache](https://github.com/laminas/laminas-cache), native PHP/APCu/phpredis/PDO and backend-native operations as references only. No copying third-party source without license review.
+
+### Inherited functionality and native qualification
+
+Existing 16 public factory choices (including tiering and SQLite), PSR-6/16, native bulk, generation-tagged records, bounded lock wait and TTL jitter, optional atomic set-if-absent/CAS/consume, native lock providers, integer Redis/Valkey counters, APCu+SQLite Node, durable Cluster invalidation, transactional outbox, per-node cursor/replay/gap recovery, identity-bound signed/compressed payloads, memoization, metrics and optional Runwire integration are not missing. Keep existing semantics and tests.
+
+4.2 release documentation records PR #37 hosted PHP 8.4/8.5/8.6 QA/analyzer, benchmarks, PSR, docs and release verification, including native Redis Cluster and ScyllaDB CQL/LWT smoke tests. Native ScyllaDB driver coverage is 8.4/8.5; PHP 8.6 native binary unavailable at release. Composer also contains a narrow temporary PHP 8.6 real-MongoDB skip for vendor is_integer() deprecation. Recheck actual upstream availability and remove that skip only when native tests pass without it; no invented support and no expanding exclusions. Track exact backend versions/extension builds and any unavailable matrix as explicit blocker/limitation. Do not equate passing microbenchmarks with comparative sustained throughput superiority. Historical PostgreSQL lock incident not independently reproduced, regression tests passed; preserve evidence and test affected contracts.
+
+### Concrete findings to investigate first (not universal vulnerability claims)
+
+- MEM01–03/08: ArrayCacheAdapter stores encoded records and tag metadata in arrays, removes stale records when accessed, no total capacity seen. Unique keys and never-read expired records can retain memory in a long-lived instance. Add explicit bounded disposable-storage modes; do not evict authoritative live coordination state silently. WeakMap scalar storage and metadata and deferred buffers require independent bounds.
+- ATM01–05 / CLU03: Cache::remember captures tag generations, refreshes lease and checks generations before publication, but refresh/check/write are separate operations; unlocked fallback can compute concurrently. Existing tagged snapshots prevent stale-tag hits when correctly verified, but plain key invalidation cannot fence a resolver already reading old source data (documented). Require capability-qualified atomic publication evidence; no claim that ordinary deletion, remote lag or lock renewal alone implies linearizability.
+- OBS01: Cache constructor defaults to InMemoryCacheMetricsCollector; metric calls occur on ordinary operations. Measure disabled/opt-in path, preserve existing default contract for 4.3.
+- MEM05/OPT02–04: ArrayCacheAdapter encodes values even in process memory. Evaluate native-value path only if expiry, copy/reference semantics, identity binding and configured object/closure/integrity policy are preserved. Do not bypass codec security as optimization.
+- ADP04: RedisCacheAdapter clear scans namespace; Memcached and Redis Cluster have namespace generations. Evaluate native generation design against scan, round trips, namespace fences, orphaned persistent records and cleanup cost. No unbounded orphan retention.
+- TIR01–03/07: TieredCacheAdapter l1Readable fence is instance-local. Audit cross-instance partial failures, concurrent promotions and generation/authority recovery. Existing ordinary tier reads are not a portable distributed atomic contract; keep explicit authoritative-only and SQLite-only conditions.
+- MZ01/02/06: Memoizer caps each bucket at 2,048 entries FIFO; aggregate bytes and many live object buckets remain separate concerns. WeakMap value may retain a key or graph. Audit scope and memory lifecycle, don't imply global bound from per-bucket count.
+- POL01–10: present remember/jitter/locks/failure policy is not an explicit fresh/stale/hard-expired state machine. Add optional, bounded freshness and refresh scheduling without implicit background processing.
+
+Source references: src/Cache/Cache.php, CacheOptions.php, Adapter/ArrayCacheAdapter.php, Adapter/AbstractCacheAdapter.php, Adapter/TieredCacheAdapter.php, Adapter/RedisCacheAdapter.php, Adapter/CachePayloadCodec.php, src/Memoize/Memoizer.php, docs/cluster/_content.inc, docs/node/_content.inc, docs/security.rst, docs/release-4.2.rst, docs/counters.rst.
+
+## 3. Phase tracker
+
+P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed security/correctness defects block affected work immediately regardless of phase. Baseline and architectural consolidation precede substantial expansion; optimization/security continue throughout. All phases pending except initial planning snapshot. Reuse implementation owner for overlapping fencing, metrics, bounds and errors.
+
+| Phase | Scope and exit contract | State |
+| --- | --- | --- |
+| P00 | Baseline and resource measurements, dependency freeze, public contracts, native matrix, version decision and reproducible budgets | Pending; source snapshot recorded |
+| P01 | Full PHPForge audit of all production files and relevant tests/config/docs; classify actual findings and map inventory | Pending |
+| P02 | Code reduction and architecture consolidation; same semantics, justified types, no incompatible public removals in 4.3 | Pending |
+| P03 | CPU, memory, serialization and network optimization (OPT01–25); A/A and A/B equivalence | Pending |
+| P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Pending |
+| P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | Pending |
+| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Pending |
+| P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Pending |
+| P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
+| P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
+| P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Pending |
+| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Pending |
+| P12 | Memoization and runtime ownership, retention and optional Runwire (MZ) | Pending |
+| P13 | Optional low-overhead observability and diagnostics (OBS) | Pending |
+| P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | Pending |
+| P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | Pending |
+| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | Pending |
+
+## 4. PHPForge and resource optimization tracker
+
+Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQUEST/MEM/SEC/DATA/OBS/CONFIG/OPS and EXEC-01–03. Record exact rule ID, boundary, ruling, evidence, status; justify not-applicable rules. Use installed PHPForge tools and existing detectors first. Especially PERF-01–07, TYPE-01, STRUCT-04/05/08/09/10/11/13, REQUEST-02, MEM-01/07/09, DATA-03/04/06/07, CONFIG-01/02 and OPS. Verify identifiers against current guide, do not mechanically apply thresholds as defects or split files for metric cosmetics. Never weaken a detector or security boundary to avoid work.
+
+| ID | Optimization audit target | State |
+| --- | --- | --- |
+| OPT01 | Reduce cache-item allocations | Pending |
+| OPT02 | Eliminate redundant record serialization | Pending |
+| OPT03 | Reduce repeated payload decoding | Pending |
+| OPT04 | Optimize local native-value operations | Pending |
+| OPT05 | Consolidate redundant key validation | Pending |
+| OPT06 | Consolidate TTL calculation | Pending |
+| OPT07 | Minimize DateTime object creation | Pending |
+| OPT08 | Reduce unnecessary closure allocations | Pending |
+| OPT09 | Optimize non-cryptographic fingerprinting | Pending |
+| OPT10 | Preserve efficient cryptographic integrity verification | Pending |
+| OPT11 | Minimize intermediate bulk-operation arrays | Pending |
+| OPT12 | Reduce tag-generation network round trips | Pending |
+| OPT13 | Optimize Redis pipeline construction | Pending |
+| OPT14 | Optimize Redis Cluster bucket grouping | Pending |
+| OPT15 | Reduce unnecessary SQLite/PDO queries | Pending |
+| OPT16 | Optimize WeakMap pruning | Pending |
+| OPT17 | Reduce filesystem metadata calls | Pending |
+| OPT18 | Optimize compression crossover thresholds | Pending |
+| OPT19 | Bound deferred-write retention | Pending |
+| OPT20 | Bound process-local metadata | Pending |
+| OPT21 | Minimize metrics and logging overhead | Pending |
+| OPT22 | Avoid unnecessary backend initialization | Pending |
+| OPT23 | Consolidate adapter-level shared algorithms | Pending |
+| OPT24 | Profile persistent-worker memory retention | Pending |
+| OPT25 | Establish workload-specific resource regression gates | Pending |
+
+Prioritize core Cache/adapters/atomic/codec/lock paths (largest subsystem), then Node/Cluster and memoization ownership. Measure native batch command counts, bytes transferred, tag round trips, encode/decode/compression cost and capacity before PHP syntax micro-optimization. Keep simple paths direct, consolidate only genuinely equivalent code, retain native-specific behavior. Do not make ordinary get/set pay for advanced features that are unused. Audit all 118 baseline production files; maintain a disjoint reviewed-path register.
+
+## 5. Complete feature and audit inventory
+
+All 106 earlier feature/audit candidates and 25 optimization targets are preserved. These are NOT 106 proven missing features; verify current exact source/contract before implementation. P0 = safety/correctness; P1 = useful core feature; P2 = selective advanced candidate requiring value/complexity evidence; Audit = determine priority after verification. Every ID must receive a final disposition: implemented, already covered with evidence, consolidated into canonical ID, satisfied by documented native/existing path, or explicitly approved exclusion with rationale. No silent deletion or duplicate subsystem.
+
+### Freshness and cache policies (P05)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| POL01 | P1 | Stale-while-revalidate | Pending |
+| POL02 | P1 | Stale-if-error | Pending |
+| POL03 | P1 | Probabilistic early expiration | Pending |
+| POL04 | P1 | Explicit soft and hard TTL | Pending |
+| POL05 | P1 | Configurable TTL jitter | Pending |
+| POL06 | P1 | Configurable resolver lock-wait and lease budgets | Pending |
+| POL07 | P1 | Explicit refresh scheduling callback | Pending |
+| POL08 | P1 | Negative-caching policy | Pending |
+| POL09 | P1 | Batch remember with miss-only resolution | Pending |
+| POL10 | P2 | Adaptive refresh based on computation cost | Pending |
+
+### Atomic coordination and consistency (P04)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| ATM01 | P0 | Conditional resolver publication | Pending |
+| ATM02 | P0 | Key-level invalidation fencing | Pending |
+| ATM03 | P0 | Namespace-clear versus in-flight write fencing | Pending |
+| ATM04 | P0 | Lock ownership validation during publication | Pending |
+| ATM05 | P1 | Backend-qualified fencing tokens | Pending |
+| ATM06 | P1 | Native compare-and-delete | Pending |
+| ATM07 | P1 | Native get-and-set | Pending |
+| ATM08 | P1 | Native conditional TTL refresh | Pending |
+| ATM09 | P0 | Explicit atomic capability and scope descriptors | Pending |
+| ATM10 | P0 | Unknown-outcome and conditional-miss classification | Pending |
+| ATM11 | P1 | Bounded contention and cancellation contracts | Pending |
+| ATM12 | P0 | Tagged atomic mutation semantics audit | Pending |
+
+### Local memory and storage efficiency (P06)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| MEM01 | P0 | Configurable local-cache entry limits | Pending |
+| MEM02 | P0 | Configurable retained-byte budgets | Pending |
+| MEM03 | P0 | Bounded expired-entry cleanup | Pending |
+| MEM04 | P1 | Explicit FIFO/LRU eviction strategies | Pending |
+| MEM05 | P1 | Native-value process-local fast path | Pending |
+| MEM06 | P0 | Bounded deferred-write buffers | Pending |
+| MEM07 | P1 | Weak-reference pruning optimization | Pending |
+| MEM08 | P0 | Tag metadata retention audit | Pending |
+| MEM09 | P1 | File cache disk-capacity controls | Pending |
+| MEM10 | P1 | Node SQLite size and maintenance budgets | Pending |
+
+### Tiering, failover and request-local cache (P07)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| TIR01 | P0 | Cross-instance tier consistency audit | Pending |
+| TIR02 | P0 | Failed promotion and partial-write recovery | Pending |
+| TIR03 | P0 | Stale promotion versus invalidation race protection | Pending |
+| TIR04 | P1 | Configurable per-tier TTL | Pending |
+| TIR05 | P1 | Configurable promotion and admission policies | Pending |
+| TIR06 | P1 | Explicit disposable-cache failover | Pending |
+| TIR07 | P0 | Authority reconciliation after backend recovery | Pending |
+| TIR08 | P1 | Request-scoped read memoization decorator | Pending |
+| TIR09 | P0 | Mutation-aware local memo invalidation | Pending |
+| TIR10 | P0 | Request ownership and tenant isolation audit | Pending |
+
+### Native backend adapter completeness (P08)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| ADP01 | P1 | Runtime-qualified backend capability discovery | Pending |
+| ADP02 | P0 | Native batch-size and payload limits | Pending |
+| ADP03 | P1 | Configurable Redis pipeline chunking | Pending |
+| ADP04 | P1 | Generation-based Redis namespace clearing evaluation | Pending |
+| ADP05 | P1 | Redis script caching using native facilities | Pending |
+| ADP06 | P0 | Redis Cluster topology and redirection audit | Pending |
+| ADP07 | P0 | Memcached expiration/CAS consistency audit | Pending |
+| ADP08 | P0 | PDO transaction and schema initialization audit | Pending |
+| ADP09 | P2 | PDO SQL Server native atomic qualification | Pending |
+| ADP10 | P0 | MongoDB acknowledgement and expiry audit | Pending |
+| ADP11 | P0 | ScyllaDB LWT consistency and native-driver qualification | Pending |
+| ADP12 | P0 | APCu/shared-memory ownership and capacity audit | Pending |
+
+### Cluster and Node Cache (P09)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| CLU01 | P1 | Configurable maximum acceptable invalidation lag | Pending |
+| CLU02 | P1 | Health-aware local cache bypass | Pending |
+| CLU03 | P0 | In-flight resolver fencing during invalidation | Pending |
+| CLU04 | P0 | Durable event deduplication audit | Pending |
+| CLU05 | P1 | Namespace/key/tag event coalescing | Pending |
+| CLU06 | P1 | Bounded consumer backpressure | Pending |
+| CLU07 | P1 | Consumer lag and backlog metrics | Pending |
+| CLU08 | P0 | Cursor ownership and concurrent-consumer audit | Pending |
+| CLU09 | P0 | Outbox transaction ordering and failure audit | Pending |
+| CLU10 | P0 | Retention-gap and recovery stress testing | Pending |
+| CLU11 | P0 | Node generation and APCu/SQLite coherence audit | Pending |
+| CLU12 | P1 | Bounded WAL, pruning and checkpoint lifecycle | Pending |
+
+### Atomic counters and locking (P10)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| CNT01 | P1 | Native Redis Cluster counter support | Pending |
+| CNT02 | Audit | Atomic initialize-or-increment contracts | Pending |
+| CNT03 | P1 | Atomic bounded increment/decrement | Pending |
+| CNT04 | P1 | Compare-and-reset counter operations | Pending |
+| CNT05 | P1 | Explicit fixed versus sliding expiration policy | Pending |
+| CNT06 | P0 | Counter overflow and malformed-state qualification | Pending |
+| CNT07 | P0 | Lock scope and authority descriptors | Pending |
+| CNT08 | P0 | Native lock renewal and loss handling | Pending |
+| CNT09 | P1 | Bounded lock acquisition with deadlines | Pending |
+| CNT10 | P1 | Atomic counter network-round-trip optimization | Pending |
+
+### Payload security and serialization (P11)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| SEC01 | P1 | Integrity-key rotation | Pending |
+| SEC02 | P1 | Explicit payload format/version lifecycle | Pending |
+| SEC03 | P0 | Backend-specific payload size enforcement | Pending |
+| SEC04 | P0 | Bounded encode/decode work and memory | Pending |
+| SEC05 | P0 | Compressed payload amplification audit | Pending |
+| SEC06 | P0 | Closure and nested-object serialization audit | Pending |
+| SEC07 | P2 | Optional authenticated encryption evaluation | Pending |
+| SEC08 | P0 | Executable PHP cache trust-boundary audit | Pending |
+| SEC09 | P0 | Filesystem containment and race-condition audit | Pending |
+| SEC10 | P0 | TLS, credential and connection-policy audit | Pending |
+| SEC11 | P0 | Authentication-state fail-closed enforcement | Pending |
+| SEC12 | P0 | Sensitive metrics and diagnostic redaction | Pending |
+
+### Memoization and runtime efficiency (P12)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| MZ01 | P1 | Configurable memoization capacity | Pending |
+| MZ02 | P0 | Retained-value byte and object-lifetime audit | Pending |
+| MZ03 | P1 | Optional TTL for memoized values | Pending |
+| MZ04 | P1 | Callable fingerprint optimization | Pending |
+| MZ05 | P1 | Reusable explicit memoization identities | Pending |
+| MZ06 | P0 | WeakMap key/value retention-cycle audit | Pending |
+| MZ07 | P1 | Concurrent memoized computation semantics | Pending |
+| MZ08 | P1 | Exception and failure memoization policies | Pending |
+| MZ09 | P0 | Explicit request/job scope lifecycle | Pending |
+| MZ10 | P0 | Persistent-worker and Runwire integration audit | Pending |
+
+### Observability and operational diagnostics (P13)
+
+| ID | Priority | Candidate / acceptance scope | State |
+| --- | --- | --- | --- |
+| OBS01 | P1 | Lightweight disabled-metrics path | Pending |
+| OBS02 | P1 | Operation latency metrics | Pending |
+| OBS03 | P0 | Backend timeout and failure classification | Pending |
+| OBS04 | P1 | Per-tier hit ratio and promotion metrics | Pending |
+| OBS05 | P1 | Resolver computation and stampede metrics | Pending |
+| OBS06 | P1 | Eviction and retained-memory metrics | Pending |
+| OBS07 | P1 | Cluster consumer lag metrics | Pending |
+| OBS08 | P2 | OpenTelemetry semantic alignment | Pending |
+
+## 6. Domain-specific implementation and acceptance contracts
+
+### Native coordination, publication and invalidation
+
+- Preserve PSR facade and optional AtomicCache capability separation. Explicit distinction between miss, cached null, conditional false, contention, deterministic backend error and uncertain mutation outcome. Legacy fail-open behavior remains documented; strict APIs and security-sensitive profiles must not collapse backend failures into normal misses. A successful conditional mutation requires positive native evidence. Never replay ambiguous writes/consumption or caller-owned transactions. Native scope is per process/host, filesystem lock domain, supplied database/collection/Redis slot or declared authoritative topology; no universal distributed guarantee.
+- ATM01–05/CLU03/TIR03 share one publication-fence design where native semantics permit. Capture generation/ownership before resolution; prove atomic comparison and publication in same authority domain, including invalidation/clear between validation and write, expired lease, lock loss, ABA, duplicate loaders, tag changes, TTL boundary and backend failure. Separate verification + write is not atomic. A token is fencing evidence only when the destination enforces it. Never resurrect pre-invalidation data; tagged snapshots must preserve original captured generations. Do not allocate permanent unbounded per-key generation state or delete metadata in ways that revalidate old records. If key/namespace fences cannot be supported natively, reject strong mode and retain explicitly weaker disposable-cache semantics.
+- Lock wait budget, lease and refresh semantics explicit, monotonic elapsed time where appropriate, native server ownership checks, jitter bounded retries only after proven safe outcomes. Owner token prevents stale release/renew; it does not by itself order writes to an external resource. Strict refresh and conditional mutation use dedicated eligible namespace; no arbitrary tagged CAS guarantee, no read-through upper tiers for strict coordination. Document backend/version/topology-specific guarantee and tests. Include concurrent barrier tests with real separate processes/connections, not only sequential fake clients.
+
+### Freshness and resolver policies
+
+- Separate fresh, stale-usable, hard-expired, invalidated, backend error and refreshing; opt-in soft/hard TTL, maximum stale age and error eligibility. Never serve stale beyond hard expiry or invalidation, on authorization/coordination/replay state, or across tenant/scope. Negative cache distinguishes cached null/not-found from backend failures and legitimate false; no default caching of exceptions.
+- SWR/early refresh use explicit host-provided scheduling callback or synchronous fallback with documented behavior; no hidden workers, no false async, no unbounded refresh fanout. One bounded refresh owner where supported, no resolver error masking. Probabilistic refresh/adaptive policy measurable, configurable and bounded; avoid extra RNG/timers for unused policy. Batch remember validates once, fetches once in supported batches, resolves misses only, preserves key/result semantics, bounds resolver work and locks without deadlock. Refresh publication shares ATM safety primitives. Preserve old remember contract and current jitter unless optional policy selected.
+
+### Capacity, local memory and maintenance
+
+- Distinguish disposable cache from authority. Entry, approximate/accounted byte, metadata, deferred batch and lifetime budgets; state explicitly what byte accounting measures and limitations for arbitrary PHP graphs. Expiration cleanup bounded per call or host maintenance, not full scan each read. FIFO vs true LRU documented; do not label FIFO LRU. No silent eviction of live claims/counters/auth state; fail closed or reject configuration when safety cannot be preserved. Test high-cardinality keys/tags, many object buckets, large values, cyclic/reference graphs, TTL expiry, repeated jobs, pressure and clear.
+- Native local-value fast path only with equivalent value/copy semantics, serialization restrictions and integrity policy. Preserve encoded path when required; no shallow copy that aliases mutable cached values contrary to contract. Bound stale cleanup, WeakMap pruning, file and SQLite usage, WAL, prune/checkpoint cadence. SQLite stays local filesystem, no network-shared WAL. No worker spawning or vacuum/expensive maintenance on normal read path.
+
+### Tiering, failover and request-local cache
+
+- Preserve authoritative-only atomic delegation and explicit unsupported tiers. Per-tier TTL never extends authority hard expiry; promotions preserve generation, TTL, value identity/integrity policy. Test multiple adapter instances and clients, partial writes, failure before/after promotion, invalidation race, stale lower-tier values, recovery, in-flight resolver and namespace clear. Upper-tier fences must be effective across the declared scope; instance-local fence is not cross-instance proof.
+- Failover only for explicitly disposable values and scoped failure classes. Define authority, stale bound, recovery reconciliation, namespace identity, promotion policy and no hidden fallback that changes consistency. Never route security state, counters, locks or strict atomic writes across unrelated stores. No automatic primary election.
+- Request memoization uses explicit request/job ownership; isolate tenant/storage identity, preserve null/miss and expiry, invalidate on local writes/deletes/tags/clear and relevant external event contract. No shared mutable state across concurrent Runwire contexts; document external writes and cross-request boundaries. Reuse existing memoization rather than a second unrelated engine.
+
+### Adapters, Node and Cluster
+
+- Actual backend/driver version/capability, storage identity, serializer mode, limits (keys, payload, commands, SQL parameters, packet, request batches), TLS and connection options; preflight invalid input before mutation where possible. Partial bulk success is not all-success, no blind retries. Chunk/pipeline to bound allocations, round trips, response sizes, SQL locks and native command time. Redis EVALSHA/NOSCRIPT fallback only with confirmed missing-script result and correct per-node/slot semantics; no replay on ambiguous failure. Generation clearing must quantify inaccessible no-TTL records and cleanup; do not hide unbounded backend growth. Preserve Memcached TTL threshold/CAS token and tombstone semantics, Mongo write acknowledgement/TTL-index boundaries, PDO transaction ownership/InnoDB, SQLite busy/rollback, APCu process/segment lock domains, Scylla SERIAL/QUORUM LWT opt-in dedicated namespaces. SQL Server native support is exploratory P2, no new driver dependency or unsafe generic PDO emulation.
+- Cluster transports distribute invalidations, not values. Maintain commit/outbox ordering, cursor advancement only after successful local application, at-least-once/idempotent application contract, concurrent consumer ownership, durable gap recovery and poison-event clear-before-skip. Dedup/coalescing must not omit invalidations or advance cursor across unseen events. Bound batches, backlog, drain, retention, transport and node maintenance. Lag metrics distinguish unknown/unavailable from zero; health-based bypass needs defined freshness authority, not promise of zero staleness in asynchronous replication. Without reliable authority or timely invalidation, fail/degrade according to explicit disposable policy and TTL budget. Test node outage, restart, reordered/duplicated/invalid events, outbox rollback, retention gap, partial application and recovery. No consensus or shared filesystem replication.
+- Node APCu/SQLite generation coherence and invalidation across local instances, native SQLite-only atomic mode and owned transactions retained. Bounded prune/checkpoint/optimize, WAL/disk usage and observed lock duration; document operational capacity and retention tradeoffs. Host schedules maintenance.
+
+### Counters and locks
+
+- Keep separate numeric keyspace. Preserve exact decimal/integer results beyond 2^53 and within PHP/backend signed range, overflow/malformed state handling, explicit absent/initialized and TTL creation semantics. Native atomic bounded updates and compare/reset must be one supported operation, reject unsupported. Fixed window remains current default; sliding TTL opt-in. Redis Cluster counter scripts confined to one qualified slot; no fake cross-slot atomicity. Test exact boundaries, concurrency, expiry, keyspace clear isolation, negative values, errors/uncertain outcomes. No business rate-limiter or payment ledger.
+- Lock descriptors identify native authority and scope, effective fallback and limitations. Test stale owners, lease expiry, connection/session replacement, same-session reentry, refresh/release failures and bounded cancellation. Caller owns external operation/fencing integration. Do not call advisory/file lock cross-node authoritative unless topology/domain proves it.
+
+### Serialization, security and memoization
+
+- Preserve current plain/compressed v2 and identity-bound cl3-sig records, HMAC-SHA256 and secure generation entropy. Key rotation design: explicit active write key + bounded accepted read keys, verification before decode, reject unsigned/downgrade/unknown key, constant-time comparison, no secret logging; test compatible rollout/rollback and re-sign policy. New incompatible envelope/default needs major decision. HMAC does not provide confidentiality; optional authenticated encryption only with existing available native facilities, explicit opt-in, justified benefit, vetted AEAD nonce/key management and identity binding; no new extension requirement or homegrown crypto.
+- Bound encoded, compressed and decoded bytes, graph depth/node/work, aggregate batch allocation and native backend limits before unbounded allocation where possible; audit recursive/shared references, malformed metadata, decompression amplification, closure/nested objects and allowed_classes policy. Serialization trust boundaries and executable PHP file trust remain explicit; signing does not sandbox execution. Prefer non-executable file storage; private deployment-owned directories, symlink/containment tests and known concurrent hostile-filesystem mutation limits. Do not assert immunity based on prechecks. TLS and credential failures never downgrade silently; diagnostics and metric labels redacted, bounded cardinality.
+- Memoization retains process/request isolation, explicit scope and pure-call/identity assumptions. Capacity across live buckets, bytes/entry lifetime, TTL optional, bounded cleanup, WeakMap retention cycles and exceptions audited. Preserve existing FIFO contract unless opt-in alternate; do not cache failures by default. Callable fingerprints and noncryptographic hashes must preserve collision/identity assumptions; no secret or unsafe scope crossing. Test reentrancy, concurrent compute, object destruction, request teardown, cancellation, mutable inputs, large graphs, no active runtime and host-supplied Runwire scope.
+- Metrics optional low overhead with existing default preserved in additive release. Reuse collector, avoid timing/formatting/allocations when disabled, bounded counters/labels, explicit export, operation vs key counts, per-tier hits/promotions, eviction, failures, latency, contention, refresh and cluster lag. Unknown outcome not ordinary miss, unknown lag not zero. No monitoring server or new OpenTelemetry package.
+
+## 7. Performance and native release qualification
+
+Use PHPForge PERF-01–07 and existing PHPBench/release-verification tooling. Establish pinned CacheLayer 4.2/main baseline, exact resolved dependencies, PHP/native extension/server versions, production Composer mode, OPcache/JIT, OS/hardware, network, backend config, payload distribution and concurrency. Match semantics (HMAC, compression, TTL, tags, failure policy, authority, serialization and result correctness) before comparing. No cached vs uncached mismatches, disabled security vs enabled security claims or local vs network comparison presented as parity. References installed only in external isolated CI fixture projects.
+
+| Workload | Required measurements and comparison |
+| --- | --- |
+| Cold bootstrap and first use | Wall/CPU, heap/peak/RSS, loaded files/classes, OPcache, backend initialization |
+| Local memory get/set | Native PHP arrays; scalar, array, null, object policy; allocations, copies, CPU and retained bytes |
+| APCu | Native APCu; segment scope, contention, hit/miss, atomic-mode overhead and capacity |
+| Redis/Valkey single and bulk | Native phpredis; 10/100/1000+ key batches, command count, network bytes/round trips, scripts, limits and topology |
+| File/PHP-file/PDO/Mongo/Scylla/Memcached | Matched native/competitor semantics; I/O, latency, CPU, payload, transaction/lock time and real-backend outcomes |
+| Tags and clear | Symfony RedisTagAwareAdapter where equivalent; generation round trips, invalidation race, namespace size, orphan storage |
+| Tiered and Node | Symfony ChainAdapter/equivalent native composition; APCu/SQLite separately, promotion cost, per-tier hit ratio, WAL/maintenance, fault cases |
+| Freshness and memoization | Laravel flexible/memo, Symfony early expiration, native callable; resolver count, stampede, stale bound, scoped correctness |
+| Atomic mutations, locks, counters | Matched native operations; concurrent processes, exact outcomes, unknown failures, no unsafe replay, lease timing |
+| Payload codec | Signed/unsigned, compression threshold, binary and structured values, hostile size/depth limits, CPU/peak memory and transfer |
+| Cluster invalidation | Throughput, event backlog/lag, retention, cursor and gap recovery, transactional outbox, resource/failure stability |
+| Persistent worker and representative host | Warm/cold successful RPM, CPU per success, p50/p95/p99, heap/RSS/retention, worker density, connections, network/backend CPU and saturation; read-only consumer fixtures |
+
+- Measure validated complete successful operations, not failed responses or stale results violating the declared contract. A/A variance first, repeated interleaved A/B across realistic concurrency and payload sizes, steady-state and soak; record environment, commands, samples, medians, errors and exact-head artifacts. Default maximum 2% median successful RPM regression on stable critical workloads, target variance <=2.5% where feasible. Noise/inconclusive measurements remain pending, rerun/control rather than weaken gates. Set separate measured workload budgets for CPU, memory, latency, network, backend load and connections; approve any bounded resource/throughput trade explicitly. No unbounded growth, no memory-limit increase to hide problems.
+- Measure PHP heap and process RSS separately, allocations where available, retained bytes, metadata, deferred queues, payload/codec cost, native commands and round trips, filesystem operations, DB transaction/locks/WAL, Redis memory and backend pressure. Avoid optimizing PHP at expense of overloaded backend. Optional feature disabled vs enabled, fresh vs warm paths. Count batch operation calls separately from keys processed.
+- Keep existing security-standards and release-verification workflows, PHP 8.4/8.5/8.6, PSR compliance, real-backend/Runwire integration, documentation/examples and existing benchmarks. Explicit native matrix includes Redis/Valkey/Cluster, Memcached, APCu, memory/WeakMap/shared memory, file/PHP files, SQLite/PDO MySQL/MariaDB/PostgreSQL, MongoDB, Scylla/Cassandra, null/tier/Node/Cluster and transports where relevant. Generic PDO unsupported atomics stay unsupported. Recheck upstream PHP 8.6 Scylla/Mongo limitations; record exact blocker, not false green. Require backend-specific tests for newly exposed guarantee, concurrent/fault injection, clock/expiry, invalidation and security properties. Existing narrowly scoped skip not broadened.
+- Source/Composer gates, all required QA/analyzer/native/PSR checks and release evidence green at exact final revision before readiness; no unsupported global performance/security claims. Publish scoped comparison and support matrix and known limitations. Do not call a microbenchmark or passing analyzer proof of universal fastest or most secure.
+
+## 8. Execution tracker, review and evidence
+
+One coherent batch per commit, tracker synchronized. Before batch identify source paths/callers, existing contracts, scope and applicable rule rulings (EXEC-01); update during work (EXEC-02); record exact-head checks, failures and proof (EXEC-03). Retain stable IDs and map overlapping tasks to one canonical owner, with separate evidence for each contract. Continue independent work without repeated audits; correct failures promptly. No blanket skips, baselines or weaker thresholds. Keep tracker and historical evidence until explicit cleanup authorization after qualification.
+
+| Batch | Scope | Rules / boundary | Required evidence | State | Commit / CI |
+| --- | --- | --- | --- | --- | --- |
+| PLAN-01 | Pinned main, master plan and full inventory | EXEC-01/03, CORE, CONFIG dependency boundary | Branch ancestry, read-back, only plan changed, Composer unchanged | Planning commit; verification after write; no runtime claim | This commit |
+| P00-01 | Baseline, contract/version and qualification budgets | PERF-01–07, MEM-09, DATA, COMPAT | Current native matrix, baseline QA, matched measurements, A/A, dependency gate | Pending | — |
+| P01-01 onward | Full cohesive audit batches | All applicable 13 families | Reviewed paths, verified findings, per-ID dispositions, exact-head evidence | Pending | — |
+
+For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
+
+## 9. Open risks and decisions
+
+- 4.3 is proposed compatible target to preserve DBLayer ^4.2. Incompatible adapter/record/default/atomic contracts require explicit 5.0 decision, migration/rollout plan and consumer compatibility evidence.
+- Source targets are planning budgets, not predictions; do not fill cap artificially.
+- Strict key invalidation and lock-to-publication fencing may be impossible across independent backend domains. Scope guarantees to actual authority, reject unsupported strict operation, preserve documented eventual disposable-cache modes.
+- PHP 8.6 native Scylla and upstream MongoDB test limitation require fresh evidence. Optional unsupported/blocked backend status is distinct from a passed test.
+- Authenticated encryption, SQL Server atomics, adaptive refresh and other P2 candidates must earn scope, complexity and dependency-free implementation; preserve explicit disposition.
+- No source or Composer changes, PR, merge, tag or publication authorized in this planning batch. Runtime tests and all implementation phases pending.
