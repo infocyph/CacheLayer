@@ -20,6 +20,22 @@ The supported factories are ``memory()``, ``weakMap()``, ``nullStore()``,
 There are no compatibility aliases or runtime namespace/directory setters.
 Configuration is fixed when the cache is constructed.
 
+Bounded array cache
+-------------------
+
+``Cache::memory()`` accepts optional positive limits for ``maxEntries``,
+``maxRetainedBytes`` and ``maxTagGenerations``. The first two limits make the
+pool disposable and disable atomic mutations and authentication-state locking.
+An admitted write evicts entries in order of their last successful write.
+Reads do not change that order. A single record larger than the byte limit is
+rejected before eviction. The byte count includes only stored encoded records.
+Use ``CacheOptions(maxDeferredEntries: ...)`` to cap the pending queue separately.
+
+Tag metadata uses its own limit. At capacity, existing tag generations can
+still be read and rotated. Operations that need additional tags fail without
+evicting existing metadata. Clearing the cache empties entries and tag metadata.
+With all limits omitted, ``memory()`` keeps its existing capacity and atomic behavior.
+
 Keys, namespaces, tags, and TTL
 -------------------------------
 

@@ -52,6 +52,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         CacheInput::namespace($namespace);
         $this->authoritative = match (true) {
             $adapter instanceof \Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter => $adapter->isAuthoritative(),
+            $adapter instanceof Adapter\ArrayCacheAdapter => $adapter->supportsAtomicCache(),
             $adapter instanceof Adapter\TieredCacheAdapter,
             $adapter instanceof Adapter\NullCacheAdapter => false,
             default => true,
@@ -124,10 +125,15 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      * @throws CacheInvalidArgumentException
      * @throws \LogicException
      */
-    public static function memory(string $namespace = 'default', ?CacheOptions $options = null): self
-    {
+    public static function memory(
+        string $namespace = 'default',
+        ?CacheOptions $options = null,
+        ?int $maxEntries = null,
+        ?int $maxRetainedBytes = null,
+        ?int $maxTagGenerations = null,
+    ): self {
         return new self(
-            new Adapter\ArrayCacheAdapter($namespace),
+            new Adapter\ArrayCacheAdapter($namespace, $maxEntries, $maxRetainedBytes, $maxTagGenerations),
             new FileLockProvider(),
             options: $options,
             namespace: $namespace,

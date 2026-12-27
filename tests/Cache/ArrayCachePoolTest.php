@@ -6,6 +6,7 @@ use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
+use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Psr\Cache\CacheItemInterface;
@@ -47,6 +48,64 @@ test('array adapter supports getItems', function () use (&$arrayFixtureCache): v
         ->and($items['a']->get())->toBe('A')
         ->and($items['b']->get())->toBe('B')
         ->and($items['c']->isHit())->toBeFalse();
+});
+
+test('bounded memory uses FIFO by last write for disposable entries', function (): void {
+    $cache = Cache::memory('bounded-fifo', maxEntries: 2);
+
+    expect($cache->isAuthoritative())->toBeFalse()
+        ->and($cache->atomic())->toBeNull()
+        ->and($cache->authenticationStateLock())->toBeNull()
+        ->and($cache->setMultiple(['first' => 1, 'second' => 2]))->toBeTrue()
+        ->and($cache->get('first'))->toBe(1)
+        ->and($cache->set('third', 3))->toBeTrue()
+        ->and($cache->get('first'))->toBeNull()
+        ->and($cache->set('second', 22))->toBeTrue()
+        ->and($cache->set('fourth', 4))->toBeTrue()
+        ->and($cache->getMultiple(['second', 'third', 'fourth']))
+        ->toBe(['second' => 22, 'third' => null, 'fourth' => 4]);
+
+    $adapter = new ArrayCacheAdapter('bounded-direct', maxEntries: 1);
+    expect($adapter->save($adapter->createItem('kept')->set(1)))->toBeTrue()
+        ->and($adapter->atomicSetIfAbsent($adapter->createItem('claim')->set(1)))->toBeFalse()
+        ->and($adapter->atomicCompareAndSet('kept', 1, $adapter->createItem('kept')->set(2)))->toBeFalse()
+        ->and($adapter->atomicGetAndDelete('kept')->isHit())->toBeFalse()
+        ->and($adapter->getItem('kept')->get())->toBe(1);
+});
+
+test('bounded memory accounts for encoded bytes after writes, deletion and clear', function (): void {
+    $value = str_repeat('x', 20);
+    $limit = 2 * strlen(new CachePayloadCodec()->encode($value, null));
+    $cache = Cache::memory('bounded-bytes', maxRetainedBytes: $limit);
+
+    expect($cache->setMultiple(['a' => $value, 'b' => $value]))->toBeTrue()
+        ->and($cache->set('a', str_repeat('x', $limit)))->toBeFalse()
+        ->and($cache->get('a'))->toBe($value)
+        ->and($cache->delete('a'))->toBeTrue()
+        ->and($cache->set('c', $value))->toBeTrue()
+        ->and($cache->get('b'))->toBe($value)
+        ->and($cache->set('d', $value))->toBeTrue()
+        ->and($cache->get('b'))->toBeNull()
+        ->and($cache->clear())->toBeTrue()
+        ->and($cache->setMultiple(['e' => $value, 'f' => $value]))->toBeTrue()
+        ->and($cache->get('e'))->toBe($value)
+        ->and($cache->get('f'))->toBe($value);
+});
+
+test('bounded memory retains existing tag generations at capacity', function (): void {
+    $cache = Cache::memory('bounded-tags', maxTagGenerations: 1);
+
+    expect($cache->setTagged('old', 'old', ['group']))->toBeTrue()
+        ->and($cache->setTagged('overflow', 'overflow', ['other']))->toBeFalse()
+        ->and($cache->invalidateTag('other'))->toBeFalse()
+        ->and($cache->get('old'))->toBe('old')
+        ->and($cache->invalidateTag('group'))->toBeTrue()
+        ->and($cache->get('old'))->toBeNull()
+        ->and($cache->clear())->toBeTrue()
+        ->and($cache->setTagged('new', 'new', ['other']))->toBeTrue()
+        ->and(fn() => Cache::memory(maxEntries: 0))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn() => Cache::memory(maxRetainedBytes: 0))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn() => Cache::memory(maxTagGenerations: 0))->toThrow(CacheInvalidArgumentException::class);
 });
 
 test('bounded deferred queues reject new keys at capacity and allow replacements', function (): void {

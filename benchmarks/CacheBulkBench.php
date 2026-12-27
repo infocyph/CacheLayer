@@ -180,6 +180,7 @@ final class CacheBulkBench
      * @throws \InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      * @throws \LogicException
+     * @throws \RuntimeException
      */
     #[Bench\ParamProviders('provideSizes')]
     public function benchTieredL1FullHit(array $params): int
@@ -204,6 +205,7 @@ final class CacheBulkBench
      * @throws \InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      * @throws \LogicException
+     * @throws \RuntimeException
      */
     #[Bench\ParamProviders('provideSizes')]
     public function benchTieredL3Promotion(array $params): int
@@ -229,6 +231,7 @@ final class CacheBulkBench
      * @throws \InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      * @throws \LogicException
+     * @throws \RuntimeException
      */
     #[Bench\ParamProviders('provideSizes')]
     public function benchTieredPartialHit(array $params): int

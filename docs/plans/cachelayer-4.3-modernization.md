@@ -72,7 +72,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P03 | CPU, memory, serialization and network optimization (OPT01–25); A/A and A/B equivalence | Pending |
 | P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Pending |
 | P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | Configurable jitter and resolver lock timings implemented. Freshness and scheduling policies pending. |
-| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred entry cap and retry semantics implemented. Other capacity controls pending. |
+| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred buffers and array-cache capacity implemented. WeakMap and other storage capacity controls remain open. |
 | P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Pending |
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
@@ -165,14 +165,14 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 
 | ID | Priority | Candidate / acceptance scope | State |
 | --- | --- | --- | --- |
-| MEM01 | P0 | Configurable local-cache entry limits | Pending |
-| MEM02 | P0 | Configurable retained-byte budgets | Pending |
+| MEM01 | P0 | Configurable local-cache entry limits | Array cache implemented. WeakMap review pending. |
+| MEM02 | P0 | Configurable retained-byte budgets | Array cache counts persisted encoded bytes. Deferred, WeakMap and memoizer byte budgets remain open. |
 | MEM03 | P0 | Bounded expired-entry cleanup | Pending |
-| MEM04 | P1 | Explicit FIFO/LRU eviction strategies | Pending |
+| MEM04 | P1 | Explicit FIFO/LRU eviction strategies | Write-order FIFO for bounded array caches. LRU remains open. |
 | MEM05 | P1 | Native-value process-local fast path | Pending |
 | MEM06 | P0 | Bounded deferred-write buffers | Entry count bounded when configured. Verified replacement at capacity and retry after failure. Retained bytes remain open under MEM02. |
 | MEM07 | P1 | Weak-reference pruning optimization | Pending |
-| MEM08 | P0 | Tag metadata retention audit | Pending |
+| MEM08 | P0 | Tag metadata retention audit | Array tag capacity refuses additional metadata while preserving existing generations. Other adapters remain open. |
 | MEM09 | P1 | File cache disk-capacity controls | Pending |
 | MEM10 | P1 | Node SQLite size and maintenance budgets | Pending |
 
@@ -364,14 +364,15 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | Batch | Scope | Rules / boundary | Required evidence | State | Commit / CI |
 | --- | --- | --- | --- | --- | --- |
 | PLAN-01 | Pinned main, master plan and full inventory | EXEC-01/03, CORE, CONFIG dependency boundary | Branch ancestry, read-back, only plan changed, Composer unchanged | Initial planning commit | `b74e064` |
-| PLAN-02 | Runwire 5.0 exception and source reduction | EXEC-01–03, COMPAT-01/02, STRUCT-02–05/08, CONFIG-02 | Installed engineering guide, upstream 5.0 tag and integration surface reviewed. Source baseline and inventory verified. | Reviewed | Working tree |
+| PLAN-02 | Runwire 5.0 exception and source reduction | EXEC-01–03, COMPAT-01/02, STRUCT-02–05/08, CONFIG-02 | Installed engineering guide, upstream 5.0 tag and integration surface reviewed. Source baseline and inventory verified. | Reviewed | `02650f2` |
 | P00-01 | Pre-upgrade baseline, contract/version and qualification budgets | PERF-01–07, MEM-09, DATA, COMPAT | Native baseline on PHP 8.5.4, source snapshot and repeated Runwire 4.2 consumer certification | Runtime baseline captured. Psalm findings and broader performance qualification remain open. | Runtime source at `b74e064` |
-| P00-02 | Optional Runwire 5.0 migration after baseline capture | COMPAT-01/02, STRUCT-02/04, CONFIG-02, OPS | Allowed Composer delta, focused lifecycle regressions, stable and lowest isolated consumers, production-only smoke and strict docs build | Implemented and locally verified. Hosted matrix pending. | Working tree |
-| P01-01 | Baseline diagnostics, PDO and Redis return contracts, fixture input boundaries and Memcached type model | FLOW-02, TYPE, SEC, DATA-02/03 | PHPStan, Psalm, native backend regressions and exact Memcached signature | Implementation and static checks complete. | Initial implementation batch |
-| P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Implemented. Local checks only. | Working tree |
-| P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Implemented. Local checks only. | Working tree |
-| P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Implemented. Local checks only. | Working tree |
-| P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted gates pending. | Working tree |
+| P00-02 | Optional Runwire 5.0 migration after baseline capture | COMPAT-01/02, STRUCT-02/04, CONFIG-02, OPS | Allowed Composer delta, focused lifecycle regressions, stable and lowest isolated consumers, production-only smoke and strict docs build | Verified locally and in hosted CI. | `02650f2` |
+| P01-01 | Baseline diagnostics, PDO and Redis return contracts, fixture input boundaries and Memcached type model | FLOW-02, TYPE, SEC, DATA-02/03 | PHPStan, Psalm, native backend regressions and exact Memcached signature | Verified locally and in hosted CI. | `02650f2` |
+| P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Verified locally and in hosted CI. | `02650f2` |
+| P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
+| P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
+| P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Implementation and focused validation complete. | Capacity batch |
+| P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
 
@@ -389,6 +390,8 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - P05-01 preserves default `remember()` behavior and adds opt-in jitter and lock timing settings. P06-01 bounds pending keys per adapter, preserves replacements and new entries across an in-flight flush, and keeps Node SQLite entries queued after a failed transaction. These changes leave the remaining freshness and memory candidates open.
 - P16-01 found local tooling trees and dependencies in a Composer archive. Export rules now exclude local metadata, generated graphs, the local lock file and installed dependencies. The rebuilt ZIP contains 123 entries and is 159,150 bytes. Every production file matches the working tree byte-for-byte. The extracted archive passed the isolated production-only consumer smoke with Runwire absent.
 - The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.
+- Groundwork commit `02650f2871843c7457f1fd1da7c8fe515edf7905` passed the normal pre-commit hook and [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52081111124) and [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52081110644) on draft PR #39.
+- P06-02 bounds disposable array storage while leaving default capacity and atomic support intact. A 100,000-write pressure run with a 1,024-entry and 400,000-byte budget retained 560 entries and 399,918 encoded bytes. PHP heap grew 14,672 bytes after warm-up. In seven interleaved default-path samples on PHP 8.5.4, median successful RPM changed by +2.33% for single writes and −1.20% for 100-item batches versus `02650f2`. A/A differences were −0.04% and −1.04%. This batch adds 3,555 production bytes and keeps the file count at 117. Encoded record accounting excludes PHP container overhead, tag metadata and pending writes.
 
 ## 9. Open risks and decisions
 

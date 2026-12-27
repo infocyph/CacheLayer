@@ -7,10 +7,13 @@ namespace Infocyph\CacheLayer\Cache\Adapter;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Psr\Cache\CacheItemInterface;
 
-final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolInterface, TagGenerationCacheInterface
+final class ArrayCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomicCachePoolInterface, TagGenerationCacheInterface
 {
+    private readonly bool $evictsEntries;
+
     private readonly string $ns;
 
     /** @var array<int|string, string> */
@@ -19,12 +22,24 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     /** @var array<string, string> */
     private array $store = [];
 
+    private int $storedBytes = 0;
+
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
-    public function __construct(string $namespace = 'default')
-    {
+    public function __construct(
+        string $namespace = 'default',
+        private readonly ?int $maxEntries = null,
+        private readonly ?int $maxRetainedBytes = null,
+        private readonly ?int $maxTagGenerations = null,
+    ) {
+        foreach ([$maxEntries, $maxRetainedBytes, $maxTagGenerations] as $limit) {
+            if ($limit !== null && $limit < 1) {
+                throw new CacheInvalidArgumentException('Array cache capacity limits must be positive or null.');
+            }
+        }
         $this->ns = CacheInput::namespace($namespace);
+        $this->evictsEntries = $maxEntries !== null || $maxRetainedBytes !== null;
     }
 
     /**
@@ -38,7 +53,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
         mixed $expected,
         CacheItemInterface $replacement,
     ): bool {
-        if (!$this->supportsItem($replacement)) {
+        if (!$this->supportsAtomicCache() || !$this->supportsItem($replacement)) {
             return false;
         }
 
@@ -64,6 +79,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     #[\Override]
     public function atomicGetAndDelete(string $key): CacheItemInterface
     {
+        if (!$this->supportsAtomicCache()) {
+            return new CacheItem($this, $key);
+        }
+
         $this->discardDeferredKey($key);
 
         $mapped = $this->map($key);
@@ -85,7 +104,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     #[\Override]
     public function atomicSetIfAbsent(CacheItemInterface $item): bool
     {
-        if (!$this->supportsItem($item)) {
+        if (!$this->supportsAtomicCache() || !$this->supportsItem($item)) {
             return false;
         }
 
@@ -108,6 +127,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     public function clear(): bool
     {
         $this->store = [];
+        $this->storedBytes = 0;
         $this->metadata = [];
         $this->deferred = [];
 
@@ -118,7 +138,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     public function deleteItem(string $key): bool
     {
         $this->discardDeferredKey($key);
-        unset($this->store[$this->map($key)]);
+        $this->removeRecord($this->map($key));
 
         return true;
     }
@@ -132,7 +152,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     {
         $this->discardDeferredKeys($keys);
         foreach ($keys as $key) {
-            unset($this->store[$this->map($key)]);
+            $this->removeRecord($this->map($key));
         }
 
         return true;
@@ -153,7 +173,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
             if ($record instanceof CacheRecord) {
                 return $this->genericItemFromRecord($key, $record);
             }
-            unset($this->store[$mapped]);
+            $this->removeRecord($mapped);
         }
 
         return new CacheItem($this, $key);
@@ -166,6 +186,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     #[\Override]
     public function getTagGenerations(array $tags): array
     {
+        if (!$this->hasTagCapacity($tags)) {
+            return $this->readTagGenerations($tags);
+        }
+
         $generations = [];
         foreach ($tags as $tag) {
             $generations[$tag] = $this->metadata[$tag] ??= self::newGeneration();
@@ -211,6 +235,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
+        if (!$this->hasTagCapacity($tags)) {
+            return false;
+        }
+
         foreach ($tags as $tag) {
             $this->metadata[$tag] = self::newGeneration();
         }
@@ -220,15 +248,31 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
 
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
      */
     #[\Override]
     public function save(CacheItemInterface $item): bool
     {
-        return $this->saveEncoded($item, function (CacheItemInterface $saveItem, array $expires): bool {
-            $this->store[$this->map($saveItem->getKey())] = $this->encodeItem($saveItem, $expires['expiresAt']);
+        if (!$this->supportsItem($item)) {
+            return false;
+        }
+
+        $expiration = CachePayloadCodec::expirationFromItem($item);
+        $mapped = $this->map($item->getKey());
+        if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
+            $this->removeRecord($mapped);
 
             return true;
-        });
+        }
+
+        $blob = $this->encodeItem($item, $expiration['expiresAt']);
+        if ($this->evictsEntries) {
+            return $this->storeBounded($mapped, $blob);
+        }
+        $this->store[$mapped] = $blob;
+
+        return true;
     }
 
     /**
@@ -246,12 +290,19 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
 
         foreach ($items as $item) {
             $expiration = CachePayloadCodec::expirationFromItem($item);
+            $mapped = $this->map($item->getKey());
             if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
-                unset($this->store[$this->map($item->getKey())]);
+                $this->removeRecord($mapped);
 
                 continue;
             }
-            $this->store[$this->map($item->getKey())] = $this->encodeItem($item, $expiration['expiresAt']);
+
+            $blob = $this->encodeItem($item, $expiration['expiresAt']);
+            if (!$this->evictsEntries) {
+                $this->store[$mapped] = $blob;
+            } elseif (!$this->storeBounded($mapped, $blob)) {
+                return false;
+            }
         }
 
         return true;
@@ -261,6 +312,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     #[\Override]
     public function storeTagGenerations(array $generations): bool
     {
+        if ($this->maxTagGenerations !== null && !$this->hasTagCapacity(array_keys($generations))) {
+            return false;
+        }
+
         foreach ($generations as $tag => $generation) {
             $tag = (string) $tag;
             if (!self::isGeneration($generation)) {
@@ -270,6 +325,12 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
         }
 
         return true;
+    }
+
+    #[\Override]
+    public function supportsAtomicCache(): bool
+    {
+        return !$this->evictsEntries;
     }
 
     private function atomicRecord(string $key, string $mapped): ?CacheRecord
@@ -289,6 +350,14 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
         return $record;
     }
 
+    /** @param list<int|string> $tags */
+    private function hasTagCapacity(array $tags): bool
+    {
+        return $this->maxTagGenerations === null
+            || count(array_diff_key(array_fill_keys($tags, true), $this->metadata))
+                <= $this->maxTagGenerations - count($this->metadata);
+    }
+
     private function map(string $key): string
     {
         return $this->ns . ':d:' . $key;
@@ -301,6 +370,39 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
             if (($this->metadata[$tag] ?? null) !== $generation) {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    private function removeRecord(string $mapped): void
+    {
+        if ($this->maxRetainedBytes !== null) {
+            $this->storedBytes -= strlen($this->store[$mapped] ?? '');
+        }
+        unset($this->store[$mapped]);
+    }
+
+    private function storeBounded(string $mapped, string $blob): bool
+    {
+        $bytes = strlen($blob);
+        if ($this->maxRetainedBytes !== null && $bytes > $this->maxRetainedBytes) {
+            return false;
+        }
+
+        $this->removeRecord($mapped);
+        while (($this->maxEntries !== null && count($this->store) >= $this->maxEntries)
+            || ($this->maxRetainedBytes !== null && $bytes > $this->maxRetainedBytes - $this->storedBytes)) {
+            $oldest = array_key_first($this->store);
+            if ($oldest === null) {
+                return false;
+            }
+            $this->removeRecord($oldest);
+        }
+
+        $this->store[$mapped] = $blob;
+        if ($this->maxRetainedBytes !== null) {
+            $this->storedBytes += $bytes;
         }
 
         return true;
