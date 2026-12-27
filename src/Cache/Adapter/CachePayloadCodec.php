@@ -383,12 +383,17 @@ final readonly class CachePayloadCodec
             return null;
         }
 
-        $expected = hash_hmac(
-            'sha256',
-            $this->signatureInput($payload, $storageIdentity, $key),
-            $integrityKey,
-        );
+        $message = $this->signatureInput($payload, $storageIdentity, $key);
+        $signature = strtolower($signature);
+        if (hash_equals(hash_hmac('sha256', $message, $integrityKey), $signature)) {
+            return $payload;
+        }
+        foreach ($this->options->previousIntegrityKeys as $previousKey) {
+            if (hash_equals(hash_hmac('sha256', $message, $previousKey), $signature)) {
+                return $payload;
+            }
+        }
 
-        return hash_equals($expected, strtolower($signature)) ? $payload : null;
+        return null;
     }
 }

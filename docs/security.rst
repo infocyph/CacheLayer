@@ -60,6 +60,21 @@ Per-instance construction API:
 Pass secret material from the application's composition root. CacheLayer does
 not read process environment state.
 
+Integrity key rotation
+^^^^^^^^^^^^^^^^^^^^^^
+
+``integrityKey`` signs all new cache records. Set ``previousIntegrityKeys``
+to a list of up to four additional keys that can verify existing records. The
+record format and storage-identity checks remain the same. A successful read
+does not rewrite the record.
+
+For a rolling rotation, first deploy readers that accept both keys while
+writers still use the current key. Once every reader has both keys, switch
+``integrityKey`` to the new key and move the old key into
+``previousIntegrityKeys``. Retire the old key after old records expire, are
+overwritten, or are cleared. During rollback, keep both keys in the reader
+configuration until records written with the new key are no longer needed.
+
 2) ``phpFiles`` Adapter Guardrails
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

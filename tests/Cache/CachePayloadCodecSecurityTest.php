@@ -38,6 +38,37 @@ test('payload codec rejects tampered signed payload', function () {
     expect($codec->decode($blob . 'x', 'tenant', 'record'))->toBeNull();
 });
 
+test('integrity rotation reads previous records and writes with the active key', function (): void {
+    $oldKey = random_bytes(32);
+    $activeKey = random_bytes(32);
+    $old = new CachePayloadCodec(new CacheOptions(integrityKey: $oldKey));
+    $active = new CachePayloadCodec(new CacheOptions(integrityKey: $activeKey));
+    $rotated = new CachePayloadCodec(new CacheOptions(integrityKey: $activeKey, previousIntegrityKeys: [$oldKey]));
+    $rollback = new CachePayloadCodec(new CacheOptions(integrityKey: $oldKey, previousIntegrityKeys: [$activeKey]));
+    $oldRecord = $old->encode('old', null, storageIdentity: 'tenant', key: 'record');
+    $newRecord = $rotated->encode('new', null, storageIdentity: 'tenant', key: 'record');
+
+    expect($rotated->decode($oldRecord, 'tenant', 'record')?->value)->toBe('old')
+        ->and($rotated->decode($oldRecord, 'other', 'record'))->toBeNull()
+        ->and($rotated->decode($oldRecord, 'tenant', 'other'))->toBeNull()
+        ->and($active->decode($oldRecord, 'tenant', 'record'))->toBeNull()
+        ->and($active->decode($newRecord, 'tenant', 'record')?->value)->toBe('new')
+        ->and($rollback->decode($newRecord, 'tenant', 'record')?->value)->toBe('new')
+        ->and($old->decode($newRecord, 'tenant', 'record'))->toBeNull();
+});
+
+test('integrity rotation rejects invalid previous key lists', function (): void {
+    $activeKey = random_bytes(32);
+    $previousKey = random_bytes(32);
+
+    expect(fn() => new CacheOptions(previousIntegrityKeys: [$previousKey]))
+        ->toThrow(InvalidArgumentException::class);
+    foreach ([['named' => $previousKey], [1], [''], [$activeKey], [$previousKey, $previousKey], array_fill(0, 5, $previousKey)] as $invalid) {
+        expect(fn() => new CacheOptions(integrityKey: $activeKey, previousIntegrityKeys: $invalid))
+            ->toThrow(InvalidArgumentException::class);
+    }
+});
+
 test('signed codec rejects legacy unbound operation', function () {
     $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
 

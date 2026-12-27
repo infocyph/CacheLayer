@@ -123,6 +123,7 @@ test('Redis DSN errors never echo credentials', function () {
 test('secret-bearing public parameters are marked sensitive', function () {
     $parameters = [
         [CacheOptions::class, '__construct', 'integrityKey'],
+        [CacheOptions::class, '__construct', 'previousIntegrityKeys'],
         [Cache::class, 'redis', 'dsn'],
         [Cache::class, 'valkey', 'dsn'],
         [Cache::class, 'mongodb', 'uri'],

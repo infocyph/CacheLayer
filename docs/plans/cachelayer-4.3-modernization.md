@@ -77,7 +77,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
 | P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Polling deadlines implemented. Remaining lock and counter contracts are open. |
-| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Pending |
+| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity key rotation implemented. Remaining payload and backend trust audits are open. |
 | P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Pending |
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Pending |
 | P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | Pending |
@@ -244,7 +244,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 
 | ID | Priority | Candidate / acceptance scope | State |
 | --- | --- | --- | --- |
-| SEC01 | P1 | Integrity-key rotation | Pending |
+| SEC01 | P1 | Integrity-key rotation | Writes use the active key. Reads accept up to four configured previous keys with the existing record format and identity binding. |
 | SEC02 | P1 | Explicit payload format/version lifecycle | Pending |
 | SEC03 | P0 | Backend-specific payload size enforcement | Pending |
 | SEC04 | P0 | Bounded encode/decode work and memory | Pending |
@@ -371,8 +371,9 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Verified locally and in hosted CI. | `02650f2` |
 | P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
-| P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted release verification passed. | `45a377c` |
-| P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Implementation and focused validation complete. | Lock deadline batch |
+| P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
+| P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host verification passed. | `439ac5b` |
+| P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Implementation and focused validation complete. | Integrity rotation batch |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
@@ -394,6 +395,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - Groundwork commit `02650f2871843c7457f1fd1da7c8fe515edf7905` passed the normal pre-commit hook and [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52081111124) and [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52081110644) on draft PR #39.
 - P06-02 bounds disposable array storage while leaving default capacity and atomic support intact. A 100,000-write pressure run with a 1,024-entry and 400,000-byte budget retained 560 entries and 399,918 encoded bytes. PHP heap grew 14,672 bytes after warm-up. In seven interleaved default-path samples on PHP 8.5.4, median successful RPM changed by +2.33% for single writes and −1.20% for 100-item batches versus `02650f2`. A/A differences were −0.04% and −1.04%. This batch adds 3,555 production bytes and keeps the file count at 117. Encoded record accounting excludes PHP container overhead, tag metadata and pending writes.
 - P10-01 preserves the immediate first attempt and native ownership checks. The retry loop uses elapsed monotonic time, clamps sleeps and returns before issuing another attempt at an expired deadline. The PDO regression holds a successful second outcome behind contention and verifies that a one-millisecond budget leaves it unused. Focused lock and cache tests passed 35 tests and 141 assertions. The common native acquisition loop removes 634 production bytes from the capacity batch.
+- P11-01 keeps the existing authenticated envelope. Operators can deploy readers that accept both keys before switching writes. Previous keys enable read compatibility only, and ordinary overwrites or expiry retire old records. Focused tests cover active-key writes, rollback reads, unchanged identity binding, sensitive configuration parameters and invalid lists.
 
 ## 9. Open risks and decisions
 
