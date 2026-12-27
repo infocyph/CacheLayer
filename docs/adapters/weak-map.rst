@@ -14,6 +14,12 @@ Hybrid in-process adapter:
 Object entries remain available while strongly referenced elsewhere. When an
 object is collected, its cache entry can disappear naturally.
 
+Reads check the requested object's lifetime and expiration. The adapter also
+sweeps up to 16 object references every eight reads or insertions of new
+object keys. The sweep releases metadata for collected or expired objects.
+Strongly referenced objects and encoded scalar entries remain subject to
+their own lifetimes.
+
 Use when you specifically want object lifecycle-aware caching.
 
 Example

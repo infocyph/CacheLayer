@@ -105,7 +105,7 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | OPT13 | Optimize Redis pipeline construction | Pending |
 | OPT14 | Optimize Redis Cluster bucket grouping | Pending |
 | OPT15 | Reduce unnecessary SQLite/PDO queries | Pending |
-| OPT16 | Optimize WeakMap pruning | Pending |
+| OPT16 | Optimize WeakMap pruning | Incremental reference cleanup verified and measured under MEM07. |
 | OPT17 | Reduce filesystem metadata calls | Pending |
 | OPT18 | Optimize compression crossover thresholds | Writes compare the complete plain and compressed record sizes. Backend-specific CPU and network crossover measurements remain open. |
 | OPT19 | Bound deferred-write retention | Pending |
@@ -167,11 +167,11 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | --- | --- | --- | --- |
 | MEM01 | P0 | Configurable local-cache entry limits | Array cache implemented. WeakMap review pending. |
 | MEM02 | P0 | Configurable retained-byte budgets | Array cache counts persisted encoded bytes. Deferred, WeakMap and memoizer byte budgets remain open. |
-| MEM03 | P0 | Bounded expired-entry cleanup | Pending |
+| MEM03 | P0 | Bounded expired-entry cleanup | WeakMap object metadata is cleaned incrementally. Other local storage expiry sweeps remain open. |
 | MEM04 | P1 | Explicit FIFO/LRU eviction strategies | Write-order FIFO for bounded array caches. LRU remains open. |
 | MEM05 | P1 | Native-value process-local fast path | Pending |
 | MEM06 | P0 | Bounded deferred-write buffers | Entry count bounded when configured. Verified replacement at capacity and retry after failure. Retained bytes remain open under MEM02. |
-| MEM07 | P1 | Weak-reference pruning optimization | Pending |
+| MEM07 | P1 | Weak-reference pruning optimization | The WeakMap adapter periodically checks at most 16 references and validates the requested key directly. |
 | MEM08 | P0 | Tag metadata retention audit | Array tag capacity refuses additional metadata while preserving existing generations. Other adapters remain open. |
 | MEM09 | P1 | File cache disk-capacity controls | Pending |
 | MEM10 | P1 | Node SQLite size and maintenance budgets | Pending |
@@ -374,8 +374,9 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
+| P06-03 | Bounded WeakMap reference cleanup and preservation on failed replacement (MEM03/07, OPT16) | MEM-07, DATA-06, PERF-07, COMPAT-02 | Collected-object pressure, live object identity, invalid replacement and interleaved reads | Focused verification passed. | WeakMap pruning batch |
 | P09-01 | Redis Stream read classification, recovery preservation and status (CLU06/07/10, OBS03/07, SEC12) | DATA-02/03, OBS-01, TYPE, COMPAT-02 | Native Redis error and empty replies, cursor and local state, lag transitions, redaction and Sphinx | Full host commit gate and strict Sphinx passed. | `201311b` |
-| P09-02 | Guard SQLite cursor advancement, initialization and recovery against a stale position (CLU08) | DATA-01/06, COMPAT-02, TYPE | Separate SQLite connections, deterministic replay barrier, existing recovery and outbox regressions | Focused validation passed. | Cursor concurrency batch |
+| P09-02 | Guard SQLite cursor advancement, initialization and recovery against a stale position (CLU08) | DATA-01/06, COMPAT-02, TYPE | Separate SQLite connections, deterministic replay barrier, existing recovery and outbox regressions | Full host commit gate passed. | `5a1930e` |
 | P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host and hosted verification passed. | `439ac5b` |
 | P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Host and hosted verification passed. | `53509ff` |
 | P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `94bc745` |
@@ -403,6 +404,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.
 - Groundwork commit `02650f2871843c7457f1fd1da7c8fe515edf7905` passed the normal pre-commit hook and [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52081111124) and [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52081110644) on draft PR #39.
 - P06-02 bounds disposable array storage while leaving default capacity and atomic support intact. A 100,000-write pressure run with a 1,024-entry and 400,000-byte budget retained 560 entries and 399,918 encoded bytes. PHP heap grew 14,672 bytes after warm-up. In seven interleaved default-path samples on PHP 8.5.4, median successful RPM changed by +2.33% for single writes and −1.20% for 100-item batches versus `02650f2`. A/A differences were −0.04% and −1.04%. This batch adds 3,555 production bytes and keeps the file count at 117. Encoded record accounting excludes PHP container overhead, tag metadata and pending writes.
+- P06-03 confines weak-reference housekeeping to at most 16 entries per sweep. Five interleaved verified reads on PHP 8.5.4 measured +1.10% for scalar-only storage, −1.72% with one live object, +19.00% with eight and 17.51 times the original throughput with 512. A/A differences were +1.41%, −1.75%, +0.05% and +2.11%, respectively. This change bounds per-sweep work and removes collected-object metadata during write-heavy workloads. Live objects and encoded scalar entries have independent lifetimes.
 - P09-01 reproduced Redis read failures treated as empty history. With native phpredis 6.2.0, empty stream reads returned arrays and failed reads returned false. The transport now detects failures before recovery can clear local data or change cursor progress. Status calculates oldest retained pending age with at most one extra bounded read. Focused tests passed 64 tests and 265 assertions. [Redis XREAD](https://redis.io/docs/latest/commands/xread/) and [Redis XRANGE](https://redis.io/docs/latest/commands/xrange/).
 - P09-02 reproduced a slow consumer overwriting later progress using two runtimes and distinct SQLite connections. The cursor now compares the previous position in the update statement. Recovery and operator skips also preserve a newer cursor. The schema and cursor interface remain compatible. Focused cluster tests passed 32 tests and 152 assertions.
 - P10-01 preserves the immediate first attempt and native ownership checks. The retry loop uses elapsed monotonic time, clamps sleeps and returns before issuing another attempt at an expired deadline. The PDO regression holds a successful second outcome behind contention and verifies that a one-millisecond budget leaves it unused. Focused lock and cache tests passed 35 tests and 141 assertions. The common native acquisition loop removes 634 production bytes from the capacity batch.

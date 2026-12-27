@@ -12,7 +12,13 @@ use WeakReference;
 
 final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolInterface
 {
+    private const int PRUNE_BATCH = 16;
+
+    private const int SWEEP_INTERVAL = 8;
+
     private readonly string $ns;
+
+    private int $operationsSinceSweep = 0;
 
     /** @var array<string, string> */
     private array $scalarStore = [];
@@ -111,6 +117,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         $this->weakRefs = [];
         $this->weakExpires = [];
         $this->weakTags = [];
+        $this->operationsSinceSweep = 0;
         $this->deferred = [];
         $this->resetLocalMetadata();
 
@@ -122,9 +129,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     {
         $this->discardDeferredKey($key);
         $mapped = $this->map($key);
-        unset($this->scalarStore[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
-
-        unset($this->weakRefs[$mapped]);
+        unset($this->scalarStore[$mapped], $this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
 
         return true;
     }
@@ -147,7 +152,9 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     #[\Override]
     public function getItem(string $key): CacheItem
     {
-        $this->pruneCollected();
+        if ($this->weakRefs !== [] && ++$this->operationsSinceSweep === self::SWEEP_INTERVAL) {
+            $this->pruneCollected();
+        }
         $mapped = $this->map($key);
 
         if (isset($this->weakRefs[$mapped])) {
@@ -166,7 +173,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
                 );
             }
 
-            $this->deleteItem($key);
+            unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
         }
 
         if (!isset($this->scalarStore[$mapped])) {
@@ -198,7 +205,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     #[\Override]
     public function multiFetch(array $keys): array
     {
-        $this->pruneCollected();
+        $this->prunePeriodically();
         $items = [];
         $staleScalar = [];
         foreach ($keys as $key) {
@@ -293,8 +300,10 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             if (!$value instanceof Closure && !$this->options()->allowObjects) {
                 return false;
             }
-            $ref = WeakReference::create($value);
-            $this->weakRefs[$mapped] = $ref;
+            if (!isset($this->weakRefs[$mapped])) {
+                $this->prunePeriodically();
+            }
+            $this->weakRefs[$mapped] = WeakReference::create($value);
             $this->weakExpires[$mapped] = $expires['expiresAt'];
             $this->weakTags[$mapped] = $item instanceof CacheItem
                 ? $item->getTagGenerations()
@@ -304,19 +313,36 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             return true;
         }
 
+        $blob = $this->encodeItem($item, $expires['expiresAt']);
         unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
-        $this->scalarStore[$mapped] = $this->encodeItem($item, $expires['expiresAt']);
+        $this->scalarStore[$mapped] = $blob;
 
         return true;
     }
 
     private function pruneCollected(): void
     {
-        foreach ($this->weakRefs as $mapped => $ref) {
-            $obj = $ref->get();
-            if (!is_object($obj) || CachePayloadCodec::isExpired($this->weakExpires[$mapped] ?? null)) {
+        $this->operationsSinceSweep = 0;
+        if (key($this->weakRefs) === null) {
+            reset($this->weakRefs);
+        }
+        $mapped = key($this->weakRefs);
+
+        for ($remaining = self::PRUNE_BATCH; $mapped !== null && $remaining > 0; --$remaining) {
+            // Advance before removing the current entry so later calls resume at the next one.
+            $ref = $this->weakRefs[$mapped];
+            next($this->weakRefs);
+            if ($ref->get() === null || CachePayloadCodec::isExpired($this->weakExpires[$mapped] ?? null)) {
                 unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
             }
+            $mapped = key($this->weakRefs);
+        }
+    }
+
+    private function prunePeriodically(): void
+    {
+        if ($this->weakRefs !== [] && ++$this->operationsSinceSweep === self::SWEEP_INTERVAL) {
+            $this->pruneCollected();
         }
     }
 }
