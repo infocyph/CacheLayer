@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+namespace Infocyph\CacheLayer\Tests\Cache;
+
+use Fiber;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
@@ -9,7 +12,9 @@ use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Psr\Cache\CacheItemInterface;
+use RuntimeException;
 
 $arrayFixtureCache = Cache::nullStore();
 
@@ -48,6 +53,61 @@ test('array adapter supports getItems', function () use (&$arrayFixtureCache): v
         ->and($items['a']->get())->toBe('A')
         ->and($items['b']->get())->toBe('B')
         ->and($items['c']->isHit())->toBeFalse();
+});
+
+test('array atomic writes preserve changes during replacement encoding', function (string $operation): void {
+    $cache = Cache::memory('array-atomic-write', new CacheOptions(allowObjects: true, failOpen: false));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected an atomic array cache.');
+    if ($operation !== 'insert') {
+        expect($cache->setTagged('value', 'original', ['group']))->toBeTrue();
+    }
+    $writer = new Fiber(fn(): bool => $operation === 'insert'
+        ? $atomic->setIfAbsent('value', new PausingArrayCacheValue())
+        : $atomic->compareAndSet('value', 'original', new PausingArrayCacheValue()));
+    $writer->start();
+    expect($writer->isSuspended())->toBeTrue();
+
+    if ($operation === 'invalidate') {
+        expect($cache->invalidateTag('group'))->toBeTrue();
+    } else {
+        expect($cache->set('value', 'replacement'))->toBeTrue();
+    }
+    $writer->resume();
+
+    expect($writer->getReturn())->toBeFalse()
+        ->and($cache->get('value'))->toBe($operation === 'invalidate' ? null : 'replacement');
+})->with(['insert', 'replace', 'invalidate']);
+
+test('array atomic consume preserves a replacement during record hydration', function (): void {
+    $cache = Cache::memory('array-atomic-read', new CacheOptions(allowObjects: true, failOpen: false));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected an atomic array cache.');
+    expect($cache->set('value', new PausingArrayCacheValue(pauseOnRead: true)))->toBeTrue();
+
+    $reader = new Fiber(fn(): mixed => $atomic->getAndDelete('value', 'miss'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue()
+        ->and($cache->set('value', 'replacement'))->toBeTrue();
+    $reader->resume();
+
+    expect($reader->getReturn())->toBe('miss')
+        ->and($cache->get('value'))->toBe('replacement');
+});
+
+test('array atomic consume returns persisted state when a new deferred value is queued', function (): void {
+    $adapter = new ArrayCacheAdapter('array-atomic-deferred');
+    $cache = new Cache($adapter, options: new CacheOptions(allowObjects: true, failOpen: false));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected an atomic array cache.');
+    expect($cache->set('value', new PausingArrayCacheValue(pauseOnRead: true)))->toBeTrue();
+
+    $reader = new Fiber(fn(): mixed => $atomic->getAndDelete('value'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue()
+        ->and($cache->saveDeferred($adapter->createItem('value')->set('pending')))->toBeTrue();
+    $reader->resume();
+
+    expect($reader->getReturn())->toBeInstanceOf(PausingArrayCacheValue::class)
+        ->and($cache->commit())->toBeTrue()
+        ->and($cache->get('value'))->toBe('pending');
 });
 
 test('bounded memory uses FIFO by last write for disposable entries', function (): void {

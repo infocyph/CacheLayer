@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Infocyph\CacheLayer\Cache\CacheInput;
+use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
@@ -15,6 +16,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     private readonly bool $evictsEntries;
 
     private readonly string $ns;
+
+    private bool $codecCanYield = false;
 
     /** @var array<int|string, string> */
     private array $metadata = [];
@@ -63,12 +66,21 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
 
         $mapped = $this->map($key);
+        $observed = $this->codecCanYield ? ($this->store[$mapped] ?? null) : null;
         $record = $this->atomicRecord($key, $mapped);
         if (!$record instanceof CacheRecord || $record->value !== $expected) {
             return false;
         }
 
-        $this->store[$mapped] = $this->encodeItem($replacement, $expiration['expiresAt']);
+        $blob = $this->encodeItem($replacement, $expiration['expiresAt']);
+        // A user-defined serialization callback can suspend or reenter the cache.
+        if ($this->codecCanYield && (!$this->hasSameBlob($mapped, $observed)
+            || !$this->recordTagsAreCurrent($record)
+            || CachePayloadCodec::isExpired($record->expiresAt)
+            || CachePayloadCodec::isExpired($expiration['expiresAt']))) {
+            return false;
+        }
+        $this->store[$mapped] = $blob;
 
         return true;
     }
@@ -88,12 +100,19 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $mapped = $this->map($key);
         $record = $this->atomicRecord($key, $mapped);
         if (!$record instanceof CacheRecord) {
-            return $this->genericMiss($key);
+            return new CacheItem($this, $key);
         }
 
         unset($this->store[$mapped]);
 
-        return $this->genericItemFromRecord($key, $record);
+        return new CacheItem(
+            $this,
+            $key,
+            $record->value,
+            true,
+            CachePayloadCodec::toDateTime($record->expiresAt),
+            $record->tags,
+        );
     }
 
     /**
@@ -118,7 +137,11 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             return false;
         }
 
-        $this->store[$mapped] = $this->encodeItem($item, $expiration['expiresAt']);
+        $blob = $this->encodeItem($item, $expiration['expiresAt']);
+        if ($this->codecCanYield && (isset($this->store[$mapped]) || CachePayloadCodec::isExpired($expiration['expiresAt']))) {
+            return false;
+        }
+        $this->store[$mapped] = $blob;
 
         return true;
     }
@@ -132,6 +155,14 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $this->deferred = [];
 
         return true;
+    }
+
+    /** @internal */
+    #[\Override]
+    public function configureOptions(CacheOptions $options): void
+    {
+        parent::configureOptions($options);
+        $this->codecCanYield = $options->allowObjects || $options->allowClosures;
     }
 
     #[\Override]
@@ -173,7 +204,9 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             if ($record instanceof CacheRecord) {
                 return $this->genericItemFromRecord($key, $record);
             }
-            $this->removeRecord($mapped);
+            if (!$this->codecCanYield || $this->hasSameBlob($mapped, $blob)) {
+                $this->removeRecord($mapped);
+            }
         }
 
         return new CacheItem($this, $key);
@@ -341,6 +374,9 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
 
         $record = $this->decodeRecordFromBlob($blob, $key);
+        if ($this->codecCanYield && !$this->hasSameBlob($mapped, $blob)) {
+            return null;
+        }
         if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record)) {
             unset($this->store[$mapped]);
 
@@ -348,6 +384,11 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
 
         return $record;
+    }
+
+    private function hasSameBlob(string $mapped, ?string $expected): bool
+    {
+        return ($this->store[$mapped] ?? null) === $expected;
     }
 
     /** @param list<int|string> $tags */

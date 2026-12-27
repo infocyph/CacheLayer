@@ -143,7 +143,7 @@ The supported facade backends are:
 ==========================  ===========  ======================================================
 Backend                     Atomic       Consistency domain
 ==========================  ===========  ======================================================
-Array memory                yes          one PHP process
+Array memory                yes          one PHP process / adapter instance
 WeakMap                     yes          one PHP process / adapter instance
 Shared memory               yes          one host / shared SysV segment
 Redis / Valkey              yes          authoritative Redis-compatible store
@@ -161,6 +161,10 @@ Tiered cache                conditional  single atomic pool or authoritative-onl
 Node cache                  conditional  SQLite-only configuration
 Null store                  no           non-authoritative sink
 ==========================  ===========  ======================================================
+
+Array atomic mutations recheck the observed record after user-defined encoding
+and decoding callbacks can yield. A conditional operation can miss if another
+operation changes the entry while a callback is running.
 
 Memcached uses native CAS tokens for replacement. Atomic consume linearizes by
 CAS-replacing the value with an internal short-lived tombstone; ordinary reads
