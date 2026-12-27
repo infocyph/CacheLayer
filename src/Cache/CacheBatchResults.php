@@ -87,25 +87,18 @@ final class CacheBatchResults
      */
     public static function values(array $keys, iterable $items, mixed $default): iterable
     {
-        $byIdentity = [];
-        foreach ($items as $item) {
-            $byIdentity["key:\0" . $item->getKey()] = $item;
-        }
-
-        if (!self::requiresKeyPreservation($keys)) {
+        if (is_array($items)) {
             $values = [];
             foreach ($keys as $key) {
-                $item = $byIdentity["key:\0" . $key];
+                $item = $items[$key];
                 $values[$key] = $item->isHit() ? $item->get() : $default;
             }
 
             return $values;
         }
 
-        return (static function () use ($keys, $byIdentity, $default): \Generator {
-            foreach ($keys as $key) {
-                $item = $byIdentity["key:\0" . $key];
-
+        return (static function () use ($items, $default): \Generator {
+            foreach ($items as $key => $item) {
                 yield $key => $item->isHit() ? $item->get() : $default;
             }
         })();

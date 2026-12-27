@@ -68,7 +68,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | --- | --- | --- |
 | P00 | Baseline and resource measurements, dependency delta, Runwire 5.0 migration, public contracts, native matrix, version decision and reproducible budgets | Local baseline and migration verified. Hosted matrix and sustained budgets pending. |
 | P01 | Full PHPForge audit of all production files and relevant tests/config/docs; classify actual findings and map inventory | Initial analyzer findings resolved. Full audit pending. |
-| P02 | Remove unused internals and consolidate equivalent code before feature expansion. Verify public compatibility and record production footprint deltas | Cache read consolidation verified locally. Remaining source areas pending. |
+| P02 | Remove unused internals and consolidate equivalent code before feature expansion. Verify public compatibility and record production footprint deltas | Cache read and bulk-result consolidation implemented. Remaining source areas pending. |
 | P03 | CPU, memory, serialization and network optimization (OPT01–25); A/A and A/B equivalence | Pending |
 | P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Pending |
 | P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | Configurable jitter and resolver lock timings implemented. Freshness and scheduling policies pending. |
@@ -94,13 +94,13 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | OPT02 | Eliminate redundant record serialization | Pending |
 | OPT03 | Reduce repeated payload decoding | Pending |
 | OPT04 | Optimize local native-value operations | Pending |
-| OPT05 | Consolidate redundant key validation | Pending |
+| OPT05 | Consolidate redundant key validation | PSR bulk facade methods now share one key-format validation pass. Other adapter paths remain open. |
 | OPT06 | Consolidate TTL calculation | Pending |
 | OPT07 | Minimize DateTime object creation | Pending |
 | OPT08 | Reduce unnecessary closure allocations | Pending |
 | OPT09 | Optimize non-cryptographic fingerprinting | Pending |
 | OPT10 | Preserve efficient cryptographic integrity verification | Pending |
-| OPT11 | Minimize intermediate bulk-operation arrays | Pending |
+| OPT11 | Minimize intermediate bulk-operation arrays | PSR-16 bulk reads reuse keyed PSR-6 results. Other bulk paths remain open. |
 | OPT12 | Reduce tag-generation network round trips | Pending |
 | OPT13 | Optimize Redis pipeline construction | Pending |
 | OPT14 | Optimize Redis Cluster bucket grouping | Pending |
@@ -369,13 +369,14 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P00-02 | Optional Runwire 5.0 migration after baseline capture | COMPAT-01/02, STRUCT-02/04, CONFIG-02, OPS | Allowed Composer delta, focused lifecycle regressions, stable and lowest isolated consumers, production-only smoke and strict docs build | Verified locally and in hosted CI. | `02650f2` |
 | P01-01 | Baseline diagnostics, PDO and Redis return contracts, fixture input boundaries and Memcached type model | FLOW-02, TYPE, SEC, DATA-02/03 | PHPStan, Psalm, native backend regressions and exact Memcached signature | Verified locally and in hosted CI. | `02650f2` |
 | P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Verified locally and in hosted CI. | `02650f2` |
+| P02-02 | Consolidate PSR bulk key validation and result conversion (OPT05/11) | COMPAT-02, MEM-01, PERF | Iterable string and numeric keys, duplicates, null versus miss, validation before I/O, matched bulk reads | Focused validation complete. | Bulk consolidation batch |
 | P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
 | P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host and hosted verification passed. | `439ac5b` |
-| P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Focused validation complete. | Counter batch |
+| P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Host and hosted verification passed. | `53509ff` |
 | P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `94bc745` |
-| P13-01 | Collector bypass for facade and atomic operations (OBS01 and OPT21) | OBS-01, PERF, COMPAT-02 | Toggle with existing atomic capability, default-path throughput and strict Sphinx | Host verification passed. | `e06c170` |
+| P13-01 | Collector bypass for facade and atomic operations (OBS01 and OPT21) | OBS-01, PERF, COMPAT-02 | Toggle with existing atomic capability, default-path throughput and strict Sphinx | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `e06c170` |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
@@ -391,6 +392,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 
 - P01-01 preserves native Memcached CAS token types and PHPForge's detector settings. The Psalm configuration imports the installed PHPForge checks and uses the repository's existing Memcached stub. Fixture signing keys are generated outside the timed benchmark methods. The PDO subprocess selects fixed event data from a named scenario, and cache race subprocesses validate their numeric worker ordinal separately from the JSON connection configuration. These fixtures preserve independent-process ordering, rollback, and cache race coverage. Psalm and PHPStan pass with the production decoder and rules intact.
 - P02-01 removed `CacheTagSnapshots` and reused the existing cache result owner. Reads still fetch tag generations once per batch, preserve numeric logical keys and reject stale snapshots. Array bulk and single paths share record hydration. The working tree has 117 production PHP files and 547,549 bytes. On PHP 8.5.4 with CLI OPcache disabled, five interleaved samples per lane of validated 100-key memory reads measured +11.06% plain and +8.86% tagged median RPM. A/A differences were −1.55% and −0.39%. Earlier read samples had unchanged peak allocated heap. Sustained and native-backend comparisons remain pending. The proposed Runwire memoizer consolidation was dropped after the request-scope sample regressed.
+- P02-02 removed a second facade key-format pass and a temporary result index. Focused tests passed 66 tests and 360 assertions. In five interleaved samples on PHP 8.5.4 with CLI OPcache disabled, validated 100-key memory reads measured +8.18% median RPM for plain string keys and +5.80% for tagged numeric-string keys versus `53509ff`. A/A differences were +0.30% and +0.53%, with unchanged peak allocated heap. The candidate uses 117 production PHP files and 551,939 bytes.
 - P05-01 preserves default `remember()` behavior and adds opt-in jitter and lock timing settings. P06-01 bounds pending keys per adapter, preserves replacements and new entries across an in-flight flush, and keeps Node SQLite entries queued after a failed transaction. These changes leave the remaining freshness and memory candidates open.
 - P16-01 found local tooling trees and dependencies in a Composer archive. Export rules now exclude local metadata, generated graphs, the local lock file and installed dependencies. The rebuilt ZIP contains 123 entries and is 159,150 bytes. Every production file matches the working tree byte-for-byte. The extracted archive passed the isolated production-only consumer smoke with Runwire absent.
 - The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.

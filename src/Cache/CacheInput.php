@@ -66,6 +66,8 @@ final class CacheInput
     }
 
     /**
+     * Collect string keys for the facade's bulk validation.
+     *
      * @param iterable<mixed> $keys
      * @return list<string>
      * @throws CacheInvalidArgumentException
@@ -80,7 +82,7 @@ final class CacheInput
             $materialized[] = $key;
         }
 
-        return self::keys($materialized);
+        return $materialized;
     }
 
     /** @throws CacheInvalidArgumentException */

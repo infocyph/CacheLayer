@@ -209,6 +209,11 @@ test('bulk validation completes before any storage mutation', function () {
     expect(fn() => $cache->deleteMultiple(['valid', 'bad:key']))
         ->toThrow(CacheInvalidArgumentException::class)
         ->and($adapter->deleteBatches)->toBe(0);
+
+    $adapter->resetOperationCounts();
+    expect(fn() => $cache->getMultiple(['valid', 'bad:key']))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and($adapter->readBatches)->toBe(0);
 });
 
 test('bulk tagged reads fetch tag generations once and reject whole stale records', function () {

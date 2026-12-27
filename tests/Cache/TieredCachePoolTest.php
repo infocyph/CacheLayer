@@ -6,6 +6,7 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
 use FilesystemIterator;
+use Generator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionClass;
@@ -109,17 +110,24 @@ test('tiered bulk reads preserve numeric-string logical keys', function () {
     foreach (['0', '123', '-1', '01'] as $key) {
         expect($cache->set($key, 'value-' . $key))->toBeTrue();
     }
+    expect($cache->set('null', null))->toBeTrue();
 
+    $keys = static function (): Generator {
+        yield from ['0', '123', 'missing', '-1', '01', '123', 'null'];
+    };
     $actual = [];
-    foreach ($cache->getMultiple(['0', '123', '-1', '01']) as $key => $value) {
+    foreach ($cache->getMultiple($keys(), 'default') as $key => $value) {
         $actual[] = [$key, $value];
     }
 
     expect($actual)->toBe([
         ['0', 'value-0'],
         ['123', 'value-123'],
+        ['missing', 'default'],
         ['-1', 'value--1'],
         ['01', 'value-01'],
+        ['123', 'value-123'],
+        ['null', null],
     ]);
 });
 
