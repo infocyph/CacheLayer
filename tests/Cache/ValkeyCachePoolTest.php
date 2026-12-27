@@ -128,6 +128,9 @@ test('Valkey atomic counters stay isolated from cache clear and preserve exact i
     $ttlBefore = $valkeyFixtureValkeyClient->ttl($physical);
     $later = $counters->decrement('window', 2, 30);
     $ttlAfter = $valkeyFixtureValkeyClient->ttl($physical);
+    if (!is_int($ttlBefore) || !is_int($ttlAfter)) {
+        throw new RuntimeException('Valkey did not return the counter TTL.');
+    }
 
     expect($first->value)->toBe($large)
         ->and($first->initialized)->toBeTrue()

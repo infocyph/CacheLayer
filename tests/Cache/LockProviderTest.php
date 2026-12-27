@@ -265,9 +265,10 @@ test('MySQL PDO locks use the native lock path', function (): void {
             return $this->successfulStatement();
         }
 
+        /** @psalm-return PDOStatement<scalar|null> */
         private function successfulStatement(): PDOStatement
         {
-            return new class () extends PDOStatement {
+            return new /** @psalm-extends PDOStatement<scalar|null> */ class () extends PDOStatement {
                 public function __construct()
                 {
                 }
@@ -333,9 +334,10 @@ test('PostgreSQL PDO locks accept native boolean results', function (): void {
             return $this->successfulStatement();
         }
 
+        /** @psalm-return PDOStatement<scalar|null> */
         private function successfulStatement(): PDOStatement
         {
-            return new class () extends PDOStatement {
+            return new /** @psalm-extends PDOStatement<scalar|null> */ class () extends PDOStatement {
                 public function __construct()
                 {
                 }

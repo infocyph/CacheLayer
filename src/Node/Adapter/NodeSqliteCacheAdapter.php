@@ -21,12 +21,15 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
 
     private const string TABLE = 'cachelayer_node_entries';
 
+    /** @psalm-var \PDOStatement<*> */
     private readonly \PDOStatement $deleteStatement;
 
+    /** @psalm-var \PDOStatement<*> */
     private readonly \PDOStatement $lookupStatement;
 
     private readonly string $namespace;
 
+    /** @psalm-var \PDOStatement<*> */
     private readonly \PDOStatement $upsertStatement;
 
     private bool $ownsTransaction = false;
@@ -84,14 +87,11 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     #[\Override]
     public function commit(): bool
     {
-        $items = array_values($this->deferred);
-        if (!$this->saveMany($items)) {
-            return false;
+        if ($this->deferred === []) {
+            $this->assertWritableTransaction();
         }
 
-        $this->deferred = [];
-
-        return true;
+        return parent::commit();
     }
 
     public function connection(): PDO
@@ -239,8 +239,10 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         );
         $statement->execute([$this->namespace, ...$mapped, time()]);
         $rows = [];
-        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            if (is_array($row) && is_string($row['cache_key'] ?? null) && is_string($row['payload'] ?? null)) {
+        /** @var list<array<string, mixed>> $records */
+        $records = $statement->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($records as $row) {
+            if (is_string($row['cache_key'] ?? null) && is_string($row['payload'] ?? null)) {
                 $rows[$row['cache_key']] = $row['payload'];
             }
         }
@@ -282,9 +284,11 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         );
         $statement->execute([$this->namespace, ...$keys]);
         $stored = [];
-        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $generation = is_array($row) ? self::normalizeGeneration($row['payload'] ?? null) : null;
-            if (is_array($row) && is_string($row['cache_key'] ?? null) && $generation !== null) {
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            $generation = self::normalizeGeneration($row['payload'] ?? null);
+            if (is_string($row['cache_key'] ?? null) && $generation !== null) {
                 $stored[$row['cache_key']] = $generation;
             }
         }

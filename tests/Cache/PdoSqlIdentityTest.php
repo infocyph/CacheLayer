@@ -167,24 +167,12 @@ $removeTestFile = static function (string $path): void {
 /** @param array{string,string,string} $backend */
 $startPublisher = static function (
     array $backend,
-    string $cluster,
-    string $identifier,
+    string $scenario,
     string $stateFile,
     string $resultFile,
-    bool $commit = true,
-    int $holdMicros = 0,
 ): mixed {
     [$dsn, $user, $password] = \Infocyph\CacheLayer\Tests\Support\CacheFixture::pdoCredentials($backend);
-    $payload = json_encode([
-        $dsn,
-        $user,
-        $password,
-        $cluster,
-        $identifier,
-        $commit ? '1' : '0',
-        (string) $holdMicros,
-        'worker-child',
-    ], JSON_THROW_ON_ERROR);
+    $payload = json_encode([$dsn, $user, $password, $scenario], JSON_THROW_ON_ERROR);
     $process = proc_open(
         [PHP_BINARY, __DIR__ . '/Support/PdoInvalidationPublisherProcess.php'],
         [
@@ -263,8 +251,7 @@ test('PDO invalidation publication serializes ID allocation through transaction 
 
         $process = $startPublisher(
             $backend,
-            'ordered-cluster',
-            'second',
+            'ordered',
             $stateFile,
             $resultFile,
         );
@@ -332,8 +319,7 @@ test('PDO invalidation publication survives rollback and publisher process death
 
         $process = $startPublisher(
             $backend,
-            'rollback-cluster',
-            'committed',
+            'rollback',
             $stateFile,
             $resultFile,
         );
@@ -373,12 +359,9 @@ test('PDO invalidation publication survives rollback and publisher process death
 
         $process = $startPublisher(
             $backend,
-            'death-cluster',
-            'aborted',
+            'death',
             $stateFile,
             $resultFile,
-            commit: false,
-            holdMicros: 150_000,
         );
 
         try {

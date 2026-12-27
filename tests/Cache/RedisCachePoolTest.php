@@ -368,6 +368,9 @@ test('Redis atomic counters preserve TTL, decrement, overflow, and invalid-value
     $ttlBefore = $redisFixtureRedisClient->ttl($physical);
     $later = $counters->decrement('window', 2, 30);
     $ttlAfter = $redisFixtureRedisClient->ttl($physical);
+    if (!is_int($ttlBefore) || !is_int($ttlAfter)) {
+        throw new RuntimeException('Redis did not return the counter TTL.');
+    }
 
     expect($first->initialized)->toBeTrue()
         ->and($later->initialized)->toBeFalse()

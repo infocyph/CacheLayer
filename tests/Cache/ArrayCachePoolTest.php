@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
@@ -48,10 +49,25 @@ test('array adapter supports getItems', function () use (&$arrayFixtureCache): v
         ->and($items['c']->isHit())->toBeFalse();
 });
 
+test('bounded deferred queues reject new keys at capacity and allow replacements', function (): void {
+    $cache = Cache::memory('bounded-deferred', new CacheOptions(maxDeferredEntries: 1));
+
+    expect($cache->saveDeferred($cache->getItem('first')->set(1)))->toBeTrue()
+        ->and($cache->saveDeferred($cache->getItem('second')->set(2)))->toBeFalse()
+        ->and($cache->get('first'))->toBe(1)
+        ->and($cache->saveDeferred($cache->getItem('first')->set(3)))->toBeTrue()
+        ->and($cache->commit())->toBeTrue()
+        ->and($cache->get('first'))->toBe(3)
+        ->and($cache->saveDeferred($cache->getItem('second')->set(2)))->toBeTrue()
+        ->and(fn() => new CacheOptions(maxDeferredEntries: 0))->toThrow(CacheInvalidArgumentException::class);
+});
+
 test('deferred commit uses one bulk persistence call and retains failures', function (): void {
     $adapter = new class extends AbstractCacheAdapter
     {
         public int $bulkCalls = 0;
+
+        public ?bool $nestedCommit = null;
 
         #[\Override]
         public function clear(): bool
@@ -107,11 +123,16 @@ test('deferred commit uses one bulk persistence call and retains failures', func
             return true;
         }
 
+        /** @throws CacheInvalidArgumentException */
         #[\Override]
         public function saveItems(array $items): bool
         {
             unset($items);
             $this->bulkCalls++;
+            if ($this->bulkCalls === 2) {
+                $this->saveDeferred($this->createItem('first')->set(3));
+                $this->nestedCommit = $this->commit();
+            }
 
             return $this->bulkCalls > 1;
         }
@@ -124,8 +145,11 @@ test('deferred commit uses one bulk persistence call and retains failures', func
         ->and($adapter->bulkCalls)->toBe(1)
         ->and($adapter->commit())->toBeTrue()
         ->and($adapter->bulkCalls)->toBe(2)
+        ->and($adapter->nestedCommit)->toBeFalse()
         ->and($adapter->commit())->toBeTrue()
-        ->and($adapter->bulkCalls)->toBe(2);
+        ->and($adapter->bulkCalls)->toBe(3)
+        ->and($adapter->commit())->toBeTrue()
+        ->and($adapter->bulkCalls)->toBe(3);
 });
 
 

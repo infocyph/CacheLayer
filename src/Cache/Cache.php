@@ -26,12 +26,6 @@ use Throwable;
 
 final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProviderInterface
 {
-    private const float LOCK_LEASE_SECONDS = 30.0;
-
-    private const float LOCK_WAIT_SECONDS = 5.0;
-
-    private const int TTL_JITTER_PERCENT = 8;
-
     private readonly bool $authoritative;
 
     private readonly CacheOptions $options;
@@ -548,7 +542,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
             return [];
         }
 
-        $fetched = $this->backend(fn(): array => $this->fetchItems($keys), []);
+        $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), []);
         $byIdentity = [];
         foreach ($fetched as $item) {
             $byIdentity["key:\0" . $item->getKey()] = $item;
@@ -715,8 +709,8 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $lock = $this->backend(
             fn() => $this->lockProvider->acquire(
                 $this->stampedeLockKey($key),
-                self::LOCK_WAIT_SECONDS,
-                self::LOCK_LEASE_SECONDS,
+                $this->options->rememberLockWaitSeconds,
+                $this->options->rememberLockLeaseSeconds,
             ),
             null,
         );
@@ -749,7 +743,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
             $generations = $this->captureTagGenerations($tags);
             $value = $resolver();
             if (!$this->backend(
-                fn(): bool => $this->lockProvider->refresh($lock, self::LOCK_LEASE_SECONDS),
+                fn(): bool => $this->lockProvider->refresh($lock, $this->options->rememberLockLeaseSeconds),
                 false,
             )) {
                 $this->metric('lock_refresh_failure');
@@ -958,23 +952,12 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function backendBool(callable $operation): bool
     {
-        try {
-            $result = $operation();
-            if (!$result) {
-                $this->metric('backend_failure');
-            }
-
-            return $result;
-        } catch (Throwable $failure) {
+        $result = $this->backend($operation, null);
+        if ($result === false) {
             $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
-
-            return false;
         }
+
+        return $result === true;
     }
 
     /**
@@ -1009,27 +992,19 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
-     * @param list<string> $keys
-     * @return list<CacheItemInterface>
-     * @throws \Psr\Cache\InvalidArgumentException
+     * @param array<int|string, string> $tags
+     * @return array<int|string, string>
+     * @throws CacheBackendException
      */
-    private function fetchItems(array $keys): array
+    private function fetchTagGenerations(array $tags): array
     {
-        $items = $this->adapter->getItems($keys);
+        $generations = $this->backend(
+            fn(): array => $this->adapter->getTagGenerations(array_map(strval(...), array_keys($tags))),
+            [],
+        );
+        $this->metric('tag_generation_fetch_batch');
 
-        return array_values(is_array($items) ? $items : iterator_to_array($items));
-    }
-
-    private function jitteredTtl(?int $ttl): ?int
-    {
-        if ($ttl === null || $ttl <= 1) {
-            return $ttl;
-        }
-
-        $maximumJitter = intdiv($ttl, 100) * self::TTL_JITTER_PERCENT
-            + intdiv(($ttl % 100) * self::TTL_JITTER_PERCENT, 100);
-
-        return max(1, $ttl - random_int(0, max(1, $maximumJitter)));
+        return $generations;
     }
 
     private function metric(string $name, int $amount = 1): void
@@ -1126,7 +1101,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
             return;
         }
-        $ttlSeconds = $this->jitteredTtl($ttl);
+        $ttlSeconds = CacheInput::jitteredTtl($ttl, $this->options->rememberTtlJitterPercent);
         if ($generations === []) {
             $this->set($key, $value, $ttlSeconds);
 
@@ -1158,26 +1133,17 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function validateTagSnapshot(CacheItemInterface $item): CacheItemInterface
     {
-        if (!$item instanceof CacheItem || !$item->isHit() || $item->getTagGenerations() === []) {
+        if (!$item instanceof CacheItem || !$item->isHit()) {
             return $item;
         }
-        $tags = array_map(
-            static fn(int|string $tag): string => (string) $tag,
-            array_keys($item->getTagGenerations()),
-        );
-        $generations = $this->backend(
-            fn(): array => $this->adapter->getTagGenerations($tags),
-            null,
-        );
-        $this->metric('tag_generation_fetch_batch');
-        if (!is_array($generations)) {
-            return $this->miss($item->getKey());
-        }
-        if (CacheTagSnapshots::isCurrent($item, $generations)) {
+        $snapshot = $item->getTagGenerations();
+        if ($snapshot === []) {
             return $item;
         }
 
-        return $this->miss($item->getKey());
+        return CacheBatchResults::tagSnapshotMatches($snapshot, $this->fetchTagGenerations($snapshot))
+            ? $item
+            : $this->miss($item->getKey());
     }
 
     /**
@@ -1187,21 +1153,11 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function validateTagSnapshots(array $items): array
     {
-        $tags = CacheTagSnapshots::collectTags($items);
+        $tags = CacheBatchResults::collectTagSnapshots($items);
         if ($tags === []) {
             return $items;
         }
 
-        $generations = $this->backend(
-            fn(): array => $this->adapter->getTagGenerations($tags),
-            null,
-        );
-        $this->metric('tag_generation_fetch_batch');
-        if (!is_array($generations)) {
-            return CacheTagSnapshots::missTagged($items, $this->miss(...));
-        }
-        $validated = CacheTagSnapshots::rejectStale($items, $generations, $this->miss(...));
-
-        return $validated['items'];
+        return CacheBatchResults::rejectStale($items, $this->fetchTagGenerations($tags), $this->miss(...));
     }
 }

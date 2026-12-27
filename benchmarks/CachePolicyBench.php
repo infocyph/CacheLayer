@@ -17,10 +17,13 @@ use PhpBench\Attributes as Bench;
 #[Bench\Revs(500)]
 final class CachePolicyBench
 {
+    private readonly string $integrityKey;
+
     private string $payload;
 
     public function __construct()
     {
+        $this->integrityKey = random_bytes(32);
         $this->payload = str_repeat('cachelayer-payload-', 256);
     }
 
@@ -53,7 +56,7 @@ final class CachePolicyBench
      */
     public function benchHmacCodec(): int
     {
-        $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'benchmark-secret'));
+        $codec = new CachePayloadCodec(new CacheOptions(integrityKey: $this->integrityKey));
         $payload = $codec->encode(
             $this->payload,
             null,

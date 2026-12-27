@@ -66,8 +66,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
             }
         }
         $this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
-        $this->driver = is_string($driver) ? $driver : '';
+        $this->driver = AdapterValueNormalizer::pdoDriver($this->pdo);
         if ($this->driver === 'sqlite') {
             $this->configureSqlite();
         }
@@ -304,6 +303,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
         }
     }
 
+    /** @psalm-param PDOStatement<*> $statement */
     private function bindExpiration(PDOStatement $statement, int $position, ?int $expires): void
     {
         $statement->bindValue($position, $expires, $expires === null ? PDO::PARAM_NULL : PDO::PARAM_INT);

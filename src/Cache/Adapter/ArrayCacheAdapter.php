@@ -141,18 +141,22 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
     #[\Override]
     public function getItem(string $key): CacheItem
     {
+        $pending = $this->deferredRead($key);
+        if ($pending !== null) {
+            return $pending;
+        }
+
         $mapped = $this->map($key);
         $blob = $this->store[$mapped] ?? null;
+        if (is_string($blob)) {
+            $record = $this->decodeRecordFromBlob($blob, $key);
+            if ($record instanceof CacheRecord) {
+                return $this->genericItemFromRecord($key, $record);
+            }
+            unset($this->store[$mapped]);
+        }
 
-        return $this->genericFromBlobWithInvalidator(
-            $key,
-            is_string($blob) ? $blob : null,
-            function () use ($mapped): bool {
-                unset($this->store[$mapped]);
-
-                return true;
-            },
-        );
+        return new CacheItem($this, $key);
     }
 
     /**
@@ -180,24 +184,14 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements AtomicCach
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Psr\Cache\InvalidArgumentException
      */
     #[\Override]
     public function multiFetch(array $keys): array
     {
         $items = [];
         foreach ($keys as $key) {
-            $mapped = $this->map($key);
-            $blob = $this->store[$mapped] ?? null;
-            $items[$key] = $this->genericFromBlobWithInvalidator(
-                $key,
-                is_string($blob) ? $blob : null,
-                function () use ($mapped): bool {
-                    unset($this->store[$mapped]);
-
-                    return true;
-                },
-            );
+            $items[$key] = $this->getItem($key);
         }
 
         return $items;

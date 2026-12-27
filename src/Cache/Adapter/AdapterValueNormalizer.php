@@ -94,6 +94,14 @@ final class AdapterValueNormalizer
         return $out;
     }
 
+    public static function pdoDriver(\PDO $connection): string
+    {
+        /** @var mixed $driver PDO subclasses may override getAttribute(). */
+        $driver = $connection->getAttribute(\PDO::ATTR_DRIVER_NAME);
+
+        return is_string($driver) ? $driver : '';
+    }
+
     public static function pdoPayload(mixed $value): ?string
     {
         if (is_resource($value)) {

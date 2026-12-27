@@ -80,8 +80,10 @@ final class PdoTagGenerationStore
                 . "WHERE namespace = ? AND kind = ? AND cache_key IN ({$marks})",
             );
             $statement->execute([$namespace, self::KIND_TAG, ...$chunk]);
-            foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                if (!is_array($row) || !is_string($row['cache_key'] ?? null)) {
+            /** @var list<array<string, mixed>> $rows */
+            $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                if (!is_string($row['cache_key'] ?? null)) {
                     continue;
                 }
                 $payload = AdapterValueNormalizer::pdoPayload($row['payload'] ?? null);

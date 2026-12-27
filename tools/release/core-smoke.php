@@ -30,7 +30,7 @@ $assert($memory->get('01') === 'leading', 'Numeric key 01 did not round-trip.');
 $assert($memory->get('-1') === 'negative', 'Numeric key -1 did not round-trip.');
 
 $options = new CacheOptions(
-    integrityKey: str_repeat('k', 32),
+    integrityKey: random_bytes(32),
     allowClosures: false,
     allowObjects: false,
 );

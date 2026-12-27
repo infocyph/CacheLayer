@@ -76,6 +76,9 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     #[\Override]
     public function commit(): bool
     {
+        if ($this->committing) {
+            return false;
+        }
         if ($this->deferred === []) {
             return true;
         }
@@ -89,8 +92,14 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
             $this->committing = false;
         }
 
-        if ($saved) {
+        if ($saved && $this->deferred === $deferred) {
             $this->deferred = [];
+        } elseif ($saved) {
+            foreach ($deferred as $key => $snapshot) {
+                if (($this->deferred[$key] ?? null) === $snapshot) {
+                    unset($this->deferred[$key]);
+                }
+            }
         }
 
         return $saved;
@@ -196,12 +205,16 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     #[\Override]
     public function saveDeferred(CacheItemInterface $item): bool
     {
+        $limit = $this->options?->maxDeferredEntries;
+        if ($limit !== null && count($this->deferred) >= $limit
+            && !isset($this->deferred[$this->deferredKey($item->getKey())])) {
+            return false;
+        }
         if (!$this->supportsItem($item)) {
             return false;
         }
 
-        $snapshot = $this->deferredSnapshot($item);
-        $this->deferred[$this->deferredKey($item->getKey())] = $snapshot;
+        $this->deferred[$this->deferredKey($item->getKey())] = $this->deferredSnapshot($item);
 
         return true;
     }

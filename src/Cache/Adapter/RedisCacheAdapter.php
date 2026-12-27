@@ -359,7 +359,7 @@ LUA;
             $generations[$this->mapTag($tag)] = self::newGeneration();
         }
 
-        return $this->redis->mset($generations);
+        return $this->redis->mset($generations) === true;
     }
 
     /**
@@ -384,9 +384,9 @@ LUA;
 
         $blob = $this->encodeItem($item, $expires['expiresAt']);
 
-        return $ttl === null
-            ? $this->redis->set($this->map($item->getKey()), $blob)
-            : $this->redis->setex($this->map($item->getKey()), max(1, $ttl), $blob);
+        $key = $this->map($item->getKey());
+
+        return ($ttl === null ? $this->redis->set($key, $blob) : $this->redis->setex($key, max(1, $ttl), $blob)) === true;
     }
 
     /**

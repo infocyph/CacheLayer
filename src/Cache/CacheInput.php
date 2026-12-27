@@ -23,6 +23,19 @@ final class CacheInput
         return $now + $ttl;
     }
 
+    public static function jitteredTtl(?int $ttl, ?int $percent): ?int
+    {
+        if ($ttl === null || $ttl <= 1 || $percent === 0) {
+            return $ttl;
+        }
+
+        $rate = $percent ?? 8;
+        $maximum = intdiv($ttl, 100) * $rate + intdiv(($ttl % 100) * $rate, 100);
+        $maximum = min($ttl - 1, max($percent === null ? 1 : 0, $maximum));
+
+        return $maximum === 0 ? $ttl : $ttl - random_int(0, $maximum);
+    }
+
     /** @throws CacheInvalidArgumentException */
     public static function key(string $key): void
     {

@@ -50,6 +50,13 @@ adapter batch contract. ``saveDeferred()`` queues items and ``commit()`` uses
 the same native bulk persistence path. Metrics distinguish batch operation
 count from key count.
 
+Set ``CacheOptions(maxDeferredEntries: 1000)`` to cap each built-in adapter's
+deferred queue by distinct pending keys. When the queue is full,
+``saveDeferred()`` returns ``false`` for a new key. An existing pending key
+can still be replaced. A successful commit frees the entries it flushed.
+The default ``null`` keeps the existing unlimited queue. This option counts
+entries only. Set payload and application memory limits independently.
+
 ``get()`` defaults
 ------------------
 
@@ -67,6 +74,13 @@ cached. Use ``remember()`` for explicit computation:
 
 The remember path is get, miss, lock, recheck, resolve, save, and release. Lock
 waiting is bounded and cache hits perform no lock operation.
+
+Use ``CacheOptions`` to set ``rememberLockWaitSeconds`` and
+``rememberLockLeaseSeconds``. The defaults are five seconds of wait and a
+30-second lease, used for both acquisition and renewal. Set
+``rememberTtlJitterPercent`` to an integer from 0 to 100 to cap TTL reduction
+on publication. ``0`` disables jitter and ``null`` preserves the default 8%
+policy with at least one second of jitter range for TTLs above one second.
 
 Atomic coordination capability
 ------------------------------

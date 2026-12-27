@@ -20,8 +20,7 @@ final class PdoCacheSchema
             throw new RuntimeException('Invalid PDO cache table name.');
         }
 
-        $driverValue = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
-        $driver = is_string($driverValue) ? $driverValue : '';
+        $driver = AdapterValueNormalizer::pdoDriver($pdo);
         $identifier = in_array($driver, ['mysql', 'mariadb'], true)
             ? 'VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin'
             : 'TEXT';

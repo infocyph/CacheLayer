@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cluster\Transport\Pdo;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException;
 use PDO;
 use PDOException;
@@ -100,8 +101,7 @@ final class PdoInvalidationSchema
      */
     private static function driver(PDO $connection, bool $allowSqliteForTesting): string
     {
-        $driver = $connection->getAttribute(PDO::ATTR_DRIVER_NAME);
-        $driver = is_string($driver) ? $driver : '';
+        $driver = AdapterValueNormalizer::pdoDriver($connection);
         if (!in_array($driver, ['mysql', 'pgsql', 'sqlite'], true)) {
             throw new ClusterTransportException('PDO invalidation transport supports MySQL and PostgreSQL only.');
         }

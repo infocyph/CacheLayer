@@ -158,7 +158,7 @@ test('atomic capability follows cache fail-open and metrics policy', function ()
 test('atomic operations reconcile deferred state without repeated consume or resurrection', function () {
     $cache = Cache::memory(
         'atomic-deferred-policy',
-        new CacheOptions(integrityKey: 'atomic-deferred-test-key'),
+        new CacheOptions(integrityKey: random_bytes(32)),
     );
     $atomic = $cache->atomic() ?? throw new \RuntimeException('The test requires atomic cache capability.');
 

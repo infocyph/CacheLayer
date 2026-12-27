@@ -14,7 +14,7 @@ use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 
 test('payload codec signs and verifies identity-bound CacheLayer records', function () {
-    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
 
     $generation = bin2hex(random_bytes(16));
     $blob = $codec->encode(
@@ -32,14 +32,14 @@ test('payload codec signs and verifies identity-bound CacheLayer records', funct
 });
 
 test('payload codec rejects tampered signed payload', function () {
-    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
     $blob = $codec->encode('value', null, storageIdentity: 'tenant', key: 'record');
 
     expect($codec->decode($blob . 'x', 'tenant', 'record'))->toBeNull();
 });
 
 test('signed codec rejects legacy unbound operation', function () {
-    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
 
     expect(fn() => $codec->encode('value', null))
         ->toThrow(InvalidArgumentException::class)
@@ -49,7 +49,7 @@ test('signed codec rejects legacy unbound operation', function () {
 
 test('cache treats a corrupted signed record as a miss and deletes it', function () {
     $adapter = new ArrayCacheAdapter('signed-cleanup');
-    $cache = new Cache($adapter, options: new CacheOptions(integrityKey: 'secret-key-123'));
+    $cache = new Cache($adapter, options: new CacheOptions(integrityKey: random_bytes(32)));
     $cache->set('record', 'value');
 
     $store = new ReflectionProperty($adapter, 'store');
@@ -66,7 +66,7 @@ test('cache treats a corrupted signed record as a miss and deletes it', function
 
 test('payload codec policies are isolated between instances', function () {
     $unsigned = new CachePayloadCodec();
-    $signed = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $signed = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
     $blob = $unsigned->encode('value', null);
 
     expect($unsigned->decode($blob)?->value)->toBe('value')
@@ -213,7 +213,7 @@ test('accepted value depth round-trips through the complete record envelope', fu
         $value = [$value];
     }
     $options = new CacheOptions(
-        integrityKey: $signed ? 'depth-boundary-key' : null,
+        integrityKey: $signed ? random_bytes(32) : null,
         compressionThreshold: $compressed ? 1 : null,
         failOpen: false,
     );

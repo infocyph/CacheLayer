@@ -296,7 +296,7 @@ test('runtime failures are fail-open by default and optionally propagate', funct
 test('authentication state capabilities expose effective cache policy', function () {
     $safe = Cache::memory(
         'authentication-state',
-        new CacheOptions(integrityKey: 'state-integrity-key', failOpen: false),
+        new CacheOptions(integrityKey: random_bytes(32), failOpen: false),
     );
 
     expect($safe->isFailOpen())->toBeFalse()

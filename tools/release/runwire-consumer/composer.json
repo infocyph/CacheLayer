@@ -6,7 +6,7 @@
         "ext-pdo": "*",
         "ext-pdo_sqlite": "*",
         "infocyph/cachelayer": "4.1.x-dev",
-        "infocyph/runwire": "^4.0.1"
+        "infocyph/runwire": "^5.0"
     },
     "repositories": [
         {

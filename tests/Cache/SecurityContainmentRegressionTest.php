@@ -34,16 +34,17 @@ use Throwable;
 
 test('adapter policy is immutable from the first facade binding', function () {
     $adapter = new ArrayCacheAdapter('shared-policy');
-    new Cache($adapter, options: new CacheOptions(allowObjects: false, integrityKey: 'first-secret'));
+    $key = random_bytes(32);
+    new Cache($adapter, options: new CacheOptions(allowObjects: false, integrityKey: $key));
 
     expect(fn() => new Cache(
         $adapter,
-        options: new CacheOptions(allowObjects: true, integrityKey: 'second-secret'),
+        options: new CacheOptions(allowObjects: true, integrityKey: random_bytes(32)),
     ))->toThrow(LogicException::class);
 
     expect(fn() => new Cache(
         $adapter,
-        options: new CacheOptions(allowObjects: false, integrityKey: 'first-secret'),
+        options: new CacheOptions(allowObjects: false, integrityKey: $key),
     ))->not->toThrow(LogicException::class);
 });
 
@@ -161,7 +162,7 @@ use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 
 $codec = new CachePayloadCodec(new CacheOptions(
-    integrityKey: 'bounded-secret',
+    integrityKey: random_bytes(32),
     maxPayloadBytes: 4096,
     allowClosures: false,
     allowObjects: false,
@@ -303,7 +304,7 @@ test('file atomic consumption reports deletion failure instead of returning the 
 });
 
 test('composite adapters preflight policy conflicts without partial binding', function () {
-    $strict = new CacheOptions(allowObjects: false, allowClosures: false, integrityKey: 'strict');
+    $strict = new CacheOptions(allowObjects: false, allowClosures: false, integrityKey: random_bytes(32));
     $permissive = new CacheOptions(allowObjects: true, allowClosures: true);
 
     $tierFirst = new ArrayCacheAdapter('tier-first');

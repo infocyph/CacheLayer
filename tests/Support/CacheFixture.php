@@ -93,10 +93,10 @@ final class CacheFixture
         $children = [];
         try {
             for ($worker = 1; $worker <= $workers; ++$worker) {
-                $children[] = self::startRaceChild();
+                $children[] = self::startRaceChild($worker);
             }
-            foreach ($children as $index => &$child) {
-                self::sendRaceConfiguration($child['pipes'], $configuration + ['worker' => $index + 1]);
+            foreach ($children as &$child) {
+                self::sendRaceConfiguration($child['pipes'], $configuration);
             }
             unset($child);
 
@@ -123,10 +123,10 @@ final class CacheFixture
      * @return array{process:resource,pipes:array<int,resource>}
      * @throws \RuntimeException
      */
-    private static function startRaceChild(): array
+    private static function startRaceChild(int $worker): array
     {
         $process = proc_open(
-            [PHP_BINARY, __DIR__ . '/CacheRaceProcess.php'],
+            [PHP_BINARY, __DIR__ . '/CacheRaceProcess.php', (string) $worker],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
         );

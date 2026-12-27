@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Lock;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Throwable;
 
 final class PdoLockProvider implements LockProviderInterface
@@ -34,8 +35,7 @@ final class PdoLockProvider implements LockProviderInterface
         private ?LockProviderInterface $fallback = new FileLockProvider(),
     ) {
         $this->retrySleepMicros = max(1_000, $retrySleepMicros);
-        $driver = $this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
-        $this->driver = is_string($driver) ? strtolower($driver) : '';
+        $this->driver = strtolower(AdapterValueNormalizer::pdoDriver($this->pdo));
 
         if ($this->fallback === null && !self::supportsNativeDriver($this->driver)) {
             throw new UnsupportedPdoLockDriver(sprintf(

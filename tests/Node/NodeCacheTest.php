@@ -21,6 +21,7 @@ use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
 use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
 use Infocyph\CacheLayer\Node\Exception\NodeCacheConfigurationException;
+use Infocyph\CacheLayer\Node\Exception\NodeCacheStorageException;
 use Infocyph\CacheLayer\Node\Maintenance\NodeCachePruner;
 use Infocyph\CacheLayer\Node\NodeCache;
 use Infocyph\CacheLayer\Node\NodeCacheConfig;
@@ -238,6 +239,22 @@ test('node cache supports deferred writes through its composed PSR-6 item', func
         ->and($cache->get('deferred'))->toBe('value');
 });
 
+test('node SQLite retains deferred entries for retry after a rolled-back write', function (): void {
+    $connection = new \PDO('sqlite::memory:');
+    $adapter = new NodeSqliteCacheAdapter($connection, 'deferred-retry');
+    $connection->exec("CREATE TRIGGER reject_deferred BEFORE INSERT ON cachelayer_node_entries BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+
+    expect($adapter->saveDeferred($adapter->createItem('first')->set(1)))->toBeTrue()
+        ->and(fn() => $adapter->commit())->toThrow(NodeCacheStorageException::class)
+        ->and($connection->inTransaction())->toBeFalse()
+        ->and($adapter->getItem('first')->get())->toBe(1);
+
+    $connection->exec('DROP TRIGGER reject_deferred');
+
+    expect($adapter->commit())->toBeTrue()
+        ->and(new NodeSqliteCacheAdapter($connection, 'deferred-retry')->getItem('first')->get())->toBe(1);
+});
+
 test('node cache uses the configured shared lock provider for remember operations', function () use (&$nodeFixtureFile): void {
     $lock = new class implements LockProviderInterface {
         public int $acquired = 0;
@@ -362,7 +379,7 @@ test('node cache applies the complete cache policy from its configuration', func
         namespace: 'policy',
         apcuEnabled: false,
         options: new CacheOptions(
-            integrityKey: 'node-policy-key',
+            integrityKey: random_bytes(32),
             maxPayloadBytes: 1_048_576,
             failOpen: false,
         ),
@@ -436,6 +453,7 @@ test('node disables a failed L1 before it can serve stale data', function () use
             return $items;
         }
 
+        /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
         #[\Override]
         public function save(CacheItemInterface $item): bool
         {
@@ -448,6 +466,7 @@ test('node disables a failed L1 before it can serve stale data', function () use
             return true;
         }
 
+        /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
         #[\Override]
         public function saveItems(array $items): bool
         {

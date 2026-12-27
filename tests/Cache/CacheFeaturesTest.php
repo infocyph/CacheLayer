@@ -187,11 +187,11 @@ test('file tag rotations remain valid during concurrent updates', function () us
         ->and($generation)->not->toBe($before);
 });
 
-test('remember uses configured lock provider', function () use (&$featuresFixtureCache): void {
-    $calls = ['acquire' => 0, 'release' => 0];
+test('remember uses configured lock provider and lease settings', function (float $wait, float $lease): void {
+    $calls = ['acquire' => null, 'refresh' => null, 'release' => 0];
 
     $provider = new class ($calls) implements LockProviderInterface {
-        /** @param array{acquire:int,release:int} $calls */
+        /** @param array{acquire:array{float,float}|null,refresh:float|null,release:int} $calls */
         public function __construct(private array &$calls) {}
 
         #[\Override]
@@ -200,7 +200,7 @@ test('remember uses configured lock provider', function () use (&$featuresFixtur
             if ($waitSeconds < 0 || $leaseSeconds <= 0) {
                 return null;
             }
-            $this->calls['acquire']++;
+            $this->calls['acquire'] = [$waitSeconds, $leaseSeconds];
 
             return new LockHandle($key, 'tkn', leaseSeconds: $leaseSeconds);
         }
@@ -208,6 +208,8 @@ test('remember uses configured lock provider', function () use (&$featuresFixtur
         #[\Override]
         public function refresh(?LockHandle $handle, float $leaseSeconds): bool
         {
+            $this->calls['refresh'] = $leaseSeconds;
+
             return $handle instanceof LockHandle && $leaseSeconds > 0;
         }
 
@@ -221,11 +223,28 @@ test('remember uses configured lock provider', function () use (&$featuresFixtur
         }
     };
 
-    $featuresFixtureCache->setLockProvider($provider);
-    $featuresFixtureCache->remember('guarded', fn() => 123, 10);
-
-    expect($calls['acquire'])->toBe(1)
+    $options = $wait === 5.0 ? new CacheOptions() : new CacheOptions(
+        rememberLockWaitSeconds: $wait,
+        rememberLockLeaseSeconds: $lease,
+    );
+    $cache = Cache::memory('guarded-test', $options)->setLockProvider($provider);
+    expect($cache->remember('guarded', fn() => 123, 10))->toBe(123)
+        ->and($calls['acquire'])->toBe([$wait, $lease])
+        ->and($calls['refresh'])->toBe($lease)
         ->and($calls['release'])->toBe(1);
+})->with([[5.0, 30.0], [0.0, 2.5]]);
+
+test('remember policy rejects invalid durations and preserves TTL when jitter is disabled', function (): void {
+    expect(fn() => new CacheOptions(rememberLockWaitSeconds: INF))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn() => new CacheOptions(rememberLockLeaseSeconds: 0.0))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn() => new CacheOptions(rememberTtlJitterPercent: 101))->toThrow(CacheInvalidArgumentException::class);
+
+    $cache = Cache::memory('remember-no-jitter', new CacheOptions(rememberTtlJitterPercent: 0));
+    $before = time();
+    expect($cache->remember('item', static fn(): string => 'value', 600))->toBe('value');
+    $expiry = \Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec::expirationFromItem($cache->getItem('item'))['expiresAt'];
+
+    expect($expiry)->toBeGreaterThanOrEqual($before + 600)->toBeLessThanOrEqual(time() + 600);
 });
 
 test('remember discards a value invalidated while its resolver runs', function () use (&$featuresFixtureCache): void {

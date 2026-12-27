@@ -1,18 +1,18 @@
 # CacheLayer 4.3 — master modernization, consistency and resource-efficiency plan
 
-Status: **PLANNED — implementation not started.** Target: 4.3 additive release; reassess at P00/P01 and on any proposed incompatible contract. A 5.0 decision is required before breaking storage formats, adapter interfaces, default consistency or public atomic behavior. No version bump, merge, tag, release or PR authorized by this plan-only commit.
+Status: **IN PROGRESS.** Target CacheLayer 4.3 with optional Runwire 5.0 integration. Reassess CacheLayer's release version if the audit identifies an incompatible public contract, storage format, adapter interface, default consistency or atomic guarantee.
 
-Repository: infocyph/CacheLayer only. Branch: `feature/cachelayer-4.3` from `main` at `daee641ed25f974a74ac28bad8f2c0e3afbf8a88`. Latest published release observed: 4.2 (2026-11-28). Engineering authority: [PHPForge Engineering Principles](https://github.com/infocyph/PHPForge/blob/main/resources/engineering-principles.md). Review current authoritative revision, repository instructions and installed tooling before implementation; record rule dispositions and recheck at phase boundaries.
+Repository: infocyph/CacheLayer only. Branch: `feature/cachelayer-4.3` from `main` at `daee641ed25f974a74ac28bad8f2c0e3afbf8a88`. Latest published release observed in the baseline: 4.2 (2026-11-28). Follow `vendor/infocyph/phpforge/resources/engineering-principles.md` as installed in this checkout. Record the resolved PHPForge revision and applicable rules before implementation and recheck them at phase boundaries.
 
 ## 1. Objective and non-negotiable engineering constraints
 
 Develop a feature-rich, resource-light, secure PHP cache infrastructure library. Compete with Symfony Cache, Illuminate Cache and native backends on useful functionality, sustained successful throughput, resource consumption, interoperability and explicit correctness. Fastest/most secure/most feature-rich are objectives, not established facts; prove scoped claims with reproducible measurements and native/adversarial evidence.
 
 - Correctness, security, explicit contracts, integrity and operational stability first; maximize sustained successful RPM inside hard resource and capacity budgets. Performance first, then safe scalability. For equal useful throughput prefer lower CPU, allocations, memory, network I/O, filesystem I/O, connections, and complexity. Never weaken correctness to win a benchmark or shrink source.
-- **Dependency freeze:** preserve exact Composer package and extension declarations/constraints in require, require-dev and suggest, including all existing optional integrations. Baseline composer.json blob `549c72888a6b18b40b16c7617e557a04d66df474`. PHP >=8.4, opis/closure ^4.5, psr/cache ^3.0, psr/simple-cache ^3.0; dev PHPForge dev-main@dev, Runwire ^4.0.1 and mongodb/mongodb *; preserve full suggestion set verbatim. No new mandatory, optional or dev package, extension, substituted dependency or vendored workaround. Prefer entire composer.json unchanged, except explicitly authorized housekeeping (e.g. removal of obsolete skip policy after proof, not dependency changes). Check declarations against baseline in CI. Record resolved dependencies; comparison fixtures may install reference packages in isolated external manifests only, never CacheLayer's graph.
+- **Dependency freeze with one exception.** In P00-02, change `infocyph/runwire` from `^4.0.1` to `^5.0` in root `require-dev` and the isolated Runwire consumer, and update the root Runwire suggestion text. Runwire remains an optional host-provided integration for CacheLayer consumers. Preserve all other package and extension declarations in `require`, `require-dev` and `suggest` against the root Composer baseline blob `549c72888a6b18b40b16c7617e557a04d66df474`. Record resolved and platform dependency changes and check declared constraints in CI. Install comparison packages in isolated fixture manifests. Keep unrelated manifest housekeeping separately authorized.
 - PHP >=8.4; qualification across PHP 8.4/8.5/8.6 and existing backend/extension matrix. Modern supported backend versions with actual capability/driver checks. No new backend driver merely for parity. Existing adapters and contracts remain supported unless an explicitly approved major-release change says otherwise. Unsupported guarantees must fail explicitly, not use racy emulation.
-- Source budget: preferred 650–900 KB or smaller where justified, proposed upper cap 1,200,000 bytes of tracked production PHP under src/ (decimal units). Aim for under 1 MB. Measure archive/installed/dependency/loaded-code footprint separately. Count all production code regardless of placement; no shifting code outside src to evade cap. Do not sacrifice useful functionality, test coverage or security to meet cosmetic metrics. Budget exceptions need explicit approval; these are planning targets, not predictions.
-- Consolidate before expansion; one canonical implementation for each true semantic operation, but preserve distinct native guarantees. No mandatory serialization work, metrics, reflection, cache metadata lookup, network round trip, backend startup or coordination for features not used unless required by an existing contract. Reuse native facilities and simple structures; benchmark alternatives before specialized eviction/fencing/index structures.
+- **Source footprint.** Aim to finish below the verified baseline of 547,634 production PHP bytes by deleting unused internals and consolidating equivalent operations before expanding. Count tracked production bytes, files, types and methods regardless of location. Record batch and cumulative deltas, with a concrete justification for retained growth. File, type and method counts guide review under STRUCT-02/03. Measure archive size, installed size and loaded code separately. Keep public compatibility, security, lifecycle guarantees and measured throughput as acceptance criteria.
+- Put each operation in its existing cohesive owner. Reuse native operations and shared code where guarantees match. Ordinary cache paths should incur work only for enabled features and existing contracts. Measure specialized eviction, fencing and index structures before adopting them.
 - Preserve separation: ordinary disposable Cache (PSR-6/16), optional atomic coordination, Node Cache (APCu L1 + SQLite L2), Cluster Cache (durable invalidation only), AtomicCounters (distinct keyspace/contract), process/request-owned memoization. No merging incompatible consistency models into one generic abstraction. Explicit authority/scope/expiration/ownership and failure contracts.
 - Preserve HMAC and storage identity binding, default closure/object restrictions, bounded decode, strict input validation and private filesystem ownership; distinguish integrity from confidentiality. Use xxh128/xxh3 for non-security fingerprints only where identity/collision semantics permit; SHA3-256 for cryptographic digest use where appropriate. Retain existing HMAC-SHA256 and authenticated formats until a separately justified compatible migration; keyed integrity requires proper MAC and constant-time verification. No weakened crypto or key/token randomness for speed.
 - No Redis-compatible server, consensus, distributed value replication, queue, HTTP caching framework, authentication/session/rate-limit business rules, independent background workers, automatic primary promotion, serialization framework, gratuitous adapters or aliases. Runwire/host owns execution; CacheLayer does not start workers. No false async for synchronous backend calls. No failover to independent stores for locks, claims, authentication state or counters.
@@ -62,31 +62,31 @@ Source references: src/Cache/Cache.php, CacheOptions.php, Adapter/ArrayCacheAdap
 
 ## 3. Phase tracker
 
-P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed security/correctness defects block affected work immediately regardless of phase. Baseline and architectural consolidation precede substantial expansion; optimization/security continue throughout. All phases pending except initial planning snapshot. Reuse implementation owner for overlapping fencing, metrics, bounds and errors.
+P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed security/correctness defects block affected work immediately regardless of phase. Baseline and architectural consolidation precede substantial expansion. Optimization and security review continue throughout. Reuse implementation owners for overlapping fencing, metrics, bounds and errors.
 
 | Phase | Scope and exit contract | State |
 | --- | --- | --- |
-| P00 | Baseline and resource measurements, dependency freeze, public contracts, native matrix, version decision and reproducible budgets | Pending; source snapshot recorded |
-| P01 | Full PHPForge audit of all production files and relevant tests/config/docs; classify actual findings and map inventory | Pending |
-| P02 | Code reduction and architecture consolidation; same semantics, justified types, no incompatible public removals in 4.3 | Pending |
+| P00 | Baseline and resource measurements, dependency delta, Runwire 5.0 migration, public contracts, native matrix, version decision and reproducible budgets | Local baseline and migration verified. Hosted matrix and sustained budgets pending. |
+| P01 | Full PHPForge audit of all production files and relevant tests/config/docs; classify actual findings and map inventory | Initial analyzer findings resolved. Full audit pending. |
+| P02 | Remove unused internals and consolidate equivalent code before feature expansion. Verify public compatibility and record production footprint deltas | Cache read consolidation verified locally. Remaining source areas pending. |
 | P03 | CPU, memory, serialization and network optimization (OPT01–25); A/A and A/B equivalence | Pending |
 | P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Pending |
-| P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | Pending |
-| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Pending |
+| P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | Configurable jitter and resolver lock timings implemented. Freshness and scheduling policies pending. |
+| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred entry cap and retry semantics implemented. Other capacity controls pending. |
 | P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Pending |
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
 | P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Pending |
 | P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Pending |
-| P12 | Memoization and runtime ownership, retention and optional Runwire (MZ) | Pending |
+| P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Pending |
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Pending |
 | P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | Pending |
 | P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | Pending |
-| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | Pending |
+| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | Archive contents and isolated no-dev consumer verified locally. Release qualification pending. |
 
 ## 4. PHPForge and resource optimization tracker
 
-Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQUEST/MEM/SEC/DATA/OBS/CONFIG/OPS and EXEC-01–03. Record exact rule ID, boundary, ruling, evidence, status; justify not-applicable rules. Use installed PHPForge tools and existing detectors first. Especially PERF-01–07, TYPE-01, STRUCT-04/05/08/09/10/11/13, REQUEST-02, MEM-01/07/09, DATA-03/04/06/07, CONFIG-01/02 and OPS. Verify identifiers against current guide, do not mechanically apply thresholds as defects or split files for metric cosmetics. Never weaken a detector or security boundary to avoid work.
+Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQUEST/MEM/SEC/DATA/OBS/CONFIG/OPS and EXEC-01–03. Record exact rule ID, boundary, ruling, evidence and status. Justify rules marked inapplicable. Use installed PHPForge tools and existing detectors first. Prioritize PERF-01–07, TYPE-01, STRUCT-02–05/07–11/13, REQUEST-02, MEM-01/07/09, DATA-03/04/06/07, CONFIG-01/02 and OPS. Use structural thresholds as review triggers and keep existing detectors and security boundaries in force.
 
 | ID | Optimization audit target | State |
 | --- | --- | --- |
@@ -118,6 +118,13 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 
 Prioritize core Cache/adapters/atomic/codec/lock paths (largest subsystem), then Node/Cluster and memoization ownership. Measure native batch command counts, bytes transferred, tag round trips, encode/decode/compression cost and capacity before PHP syntax micro-optimization. Keep simple paths direct, consolidate only genuinely equivalent code, retain native-specific behavior. Do not make ordinary get/set pay for advanced features that are unused. Audit all 118 baseline production files; maintain a disjoint reviewed-path register.
 
+### Consolidation review (P01/P02)
+
+- Check references from production, tests, Composer autoloading, docs, examples and known consumers before removing a class, method or file. Record its caller, responsibility and replacement if applicable. Preserve published symbols, named arguments, subclass hooks and on-disk contracts in 4.3.
+- Start with duplicate key/TTL normalization, single and bulk tag snapshot validation, adapter record hydration and deferred-state cleanup, and repeated request memoizer setup in the existing Runwire bridge. These are review candidates. Verify the same validation order, copy and expiry semantics, batch round trips and failure behavior before sharing code.
+- Delete dead internals and inline trivial private forwarding where the caller stays clear. Share repeated behavior through an existing owner or a private method. Under STRUCT-04/08, justify each new production type or file and merge types only when lifecycle, dependencies and reason to change align. Preserve independently owned resources, PSR contracts and native atomic scopes.
+- For each change, record removed and added files, types and methods, the byte delta, preserved callers and verification. Run affected public entry points and measure loaded files, allocations, backend operations and successful throughput where the change touches hot paths. Apply the same review to each later feature so new code earns its footprint.
+
 ## 5. Complete feature and audit inventory
 
 All 106 earlier feature/audit candidates and 25 optimization targets are preserved. These are NOT 106 proven missing features; verify current exact source/contract before implementation. P0 = safety/correctness; P1 = useful core feature; P2 = selective advanced candidate requiring value/complexity evidence; Audit = determine priority after verification. Every ID must receive a final disposition: implemented, already covered with evidence, consolidated into canonical ID, satisfied by documented native/existing path, or explicitly approved exclusion with rationale. No silent deletion or duplicate subsystem.
@@ -130,8 +137,8 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | POL02 | P1 | Stale-if-error | Pending |
 | POL03 | P1 | Probabilistic early expiration | Pending |
 | POL04 | P1 | Explicit soft and hard TTL | Pending |
-| POL05 | P1 | Configurable TTL jitter | Pending |
-| POL06 | P1 | Configurable resolver lock-wait and lease budgets | Pending |
+| POL05 | P1 | Configurable TTL jitter | Implemented in `CacheOptions`. Tested disabled jitter, bounds and legacy large TTL handling. |
+| POL06 | P1 | Configurable resolver lock-wait and lease budgets | Implemented in `CacheOptions`. Tested acquisition and renewal with default and explicit timings. |
 | POL07 | P1 | Explicit refresh scheduling callback | Pending |
 | POL08 | P1 | Negative-caching policy | Pending |
 | POL09 | P1 | Batch remember with miss-only resolution | Pending |
@@ -163,7 +170,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | MEM03 | P0 | Bounded expired-entry cleanup | Pending |
 | MEM04 | P1 | Explicit FIFO/LRU eviction strategies | Pending |
 | MEM05 | P1 | Native-value process-local fast path | Pending |
-| MEM06 | P0 | Bounded deferred-write buffers | Pending |
+| MEM06 | P0 | Bounded deferred-write buffers | Entry count bounded when configured. Verified replacement at capacity and retry after failure. Retained bytes remain open under MEM02. |
 | MEM07 | P1 | Weak-reference pruning optimization | Pending |
 | MEM08 | P0 | Tag metadata retention audit | Pending |
 | MEM09 | P1 | File cache disk-capacity controls | Pending |
@@ -263,7 +270,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | MZ07 | P1 | Concurrent memoized computation semantics | Pending |
 | MZ08 | P1 | Exception and failure memoization policies | Pending |
 | MZ09 | P0 | Explicit request/job scope lifecycle | Pending |
-| MZ10 | P0 | Persistent-worker and Runwire integration audit | Pending |
+| MZ10 | P0 | Runwire 5.0 integration and persistent-worker qualification (P00-02 migration and P12 lifecycle review) | Pending |
 
 ### Observability and operational diagnostics (P13)
 
@@ -279,6 +286,12 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | OBS08 | P2 | OpenTelemetry semantic alignment | Pending |
 
 ## 6. Domain-specific implementation and acceptance contracts
+
+### Runwire 5.0 migration and host ownership (P00-02)
+
+- Capture the pre-upgrade baseline first. Use the locally verified upstream `5.0` tag at `4656d6263f4690e70301add8de3efe26b599ed37` and its [migration guide](https://github.com/infocyph/Runwire/blob/4656d6263f4690e70301add8de3efe26b599ed37/docs/upgrade-5.0.rst) as the API reference. Resolve `^5.0` through Composer and record the exact installed version and reference. Check Runwire's 64-bit PHP and `ext-filter` platform requirements in the Runwire-enabled fixture.
+- Review `RunwireIntegration`, `RunwireExecutionContext`, `RunwireWorkerIntegration` and their call sites against the tagged context, coroutine, cancellation and worker APIs. Adapt inside the existing bridge where needed. Cover nested context restore and release, concurrent request memoization isolation, cancellation/deadlines, missing-capability and synchronous fallback, maintenance and invalidation task draining, and worker failure propagation. The host supplies context and owns worker and event-loop lifecycle. Keep any 4.x runtime compatibility claim evidence-based and bring any proposed public break to the CacheLayer version review.
+- Update the root and fixture manifests, the release workflow labels, the fixture smoke's `InstalledVersions` range check, and active README, integration docs and examples as applicable. Keep historical release instructions versioned. Qualify the existing isolated consumer's smoke, certification and soak on PHP 8.4/8.5/8.6 with lowest and stable dependencies, and separately exercise the production-only consumer without Runwire.
 
 ### Native coordination, publication and invalidation
 
@@ -350,17 +363,38 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 
 | Batch | Scope | Rules / boundary | Required evidence | State | Commit / CI |
 | --- | --- | --- | --- | --- | --- |
-| PLAN-01 | Pinned main, master plan and full inventory | EXEC-01/03, CORE, CONFIG dependency boundary | Branch ancestry, read-back, only plan changed, Composer unchanged | Planning commit; verification after write; no runtime claim | This commit |
-| P00-01 | Baseline, contract/version and qualification budgets | PERF-01–07, MEM-09, DATA, COMPAT | Current native matrix, baseline QA, matched measurements, A/A, dependency gate | Pending | — |
-| P01-01 onward | Full cohesive audit batches | All applicable 13 families | Reviewed paths, verified findings, per-ID dispositions, exact-head evidence | Pending | — |
+| PLAN-01 | Pinned main, master plan and full inventory | EXEC-01/03, CORE, CONFIG dependency boundary | Branch ancestry, read-back, only plan changed, Composer unchanged | Initial planning commit | `b74e064` |
+| PLAN-02 | Runwire 5.0 exception and source reduction | EXEC-01–03, COMPAT-01/02, STRUCT-02–05/08, CONFIG-02 | Installed engineering guide, upstream 5.0 tag and integration surface reviewed. Source baseline and inventory verified. | Reviewed | Working tree |
+| P00-01 | Pre-upgrade baseline, contract/version and qualification budgets | PERF-01–07, MEM-09, DATA, COMPAT | Native baseline on PHP 8.5.4, source snapshot and repeated Runwire 4.2 consumer certification | Runtime baseline captured. Psalm findings and broader performance qualification remain open. | Runtime source at `b74e064` |
+| P00-02 | Optional Runwire 5.0 migration after baseline capture | COMPAT-01/02, STRUCT-02/04, CONFIG-02, OPS | Allowed Composer delta, focused lifecycle regressions, stable and lowest isolated consumers, production-only smoke and strict docs build | Implemented and locally verified. Hosted matrix pending. | Working tree |
+| P01-01 | Baseline diagnostics, PDO and Redis return contracts, fixture input boundaries and Memcached type model | FLOW-02, TYPE, SEC, DATA-02/03 | PHPStan, Psalm, native backend regressions and exact Memcached signature | Implementation and static checks complete. | Initial implementation batch |
+| P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Implemented. Local checks only. | Working tree |
+| P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Implemented. Local checks only. | Working tree |
+| P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Implemented. Local checks only. | Working tree |
+| P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted gates pending. | Working tree |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
 
+### P00 evidence
+
+- PHPForge `dev-main` at `c04e4e6134d4365198a79e69d64557754dce5e1f` resolved its expected configuration. `composer ic:test:code` passed 531 tests and 2,133 assertions on PHP 8.5.4 with APCu enabled and isolated MySQL, MariaDB, PostgreSQL, SQLite, MongoDB replica-set, Redis, Valkey, Memcached and ScyllaDB Alternator fixtures. The initial sandbox QA run could not start Pest with CLI APCu disabled and reported 83 Psalm findings on unchanged PHP source. Resolve those findings under P01 with existing detector settings.
+- Runwire 4.2 smoke, certification and soak passed on the host. Three 4,000-operation certification samples had zero request errors and integrated/control RPM ratios of 0.898–0.904. Treat those short samples as local diagnostics. The full native-driver, sustained throughput and cross-version baselines still need qualification.
+- Composer resolved `infocyph/runwire` 5.0 at `4656d6263f4690e70301add8de3efe26b599ed37`. The package set and every other resolved version and reference matched the pre-upgrade lock. The existing bridge uses the same upstream context, scope and worker APIs. Production source delta for P00-02 is zero.
+- The Runwire 5 integration suite passed 31 tests and 231 assertions. Stable and lowest consumer lanes passed smoke, certification and soak on host PHP 8.5.4 and container PHP 8.4.26 and 8.6.0. Each soak validated 2,277 requests and exercised cancellation and deadline cases. The isolated production-only consumer and strict Sphinx build passed. Hosted results and workload-specific sustained budgets remain pending.
+
+### Source and qualification evidence
+
+- P01-01 preserves native Memcached CAS token types and PHPForge's detector settings. The Psalm configuration imports the installed PHPForge checks and uses the repository's existing Memcached stub. Fixture signing keys are generated outside the timed benchmark methods. The PDO subprocess selects fixed event data from a named scenario, and cache race subprocesses validate their numeric worker ordinal separately from the JSON connection configuration. These fixtures preserve independent-process ordering, rollback, and cache race coverage. Psalm and PHPStan pass with the production decoder and rules intact.
+- P02-01 removed `CacheTagSnapshots` and reused the existing cache result owner. Reads still fetch tag generations once per batch, preserve numeric logical keys and reject stale snapshots. Array bulk and single paths share record hydration. The working tree has 117 production PHP files and 547,549 bytes. On PHP 8.5.4 with CLI OPcache disabled, five interleaved samples per lane of validated 100-key memory reads measured +11.06% plain and +8.86% tagged median RPM. A/A differences were −1.55% and −0.39%. Earlier read samples had unchanged peak allocated heap. Sustained and native-backend comparisons remain pending. The proposed Runwire memoizer consolidation was dropped after the request-scope sample regressed.
+- P05-01 preserves default `remember()` behavior and adds opt-in jitter and lock timing settings. P06-01 bounds pending keys per adapter, preserves replacements and new entries across an in-flight flush, and keeps Node SQLite entries queued after a failed transaction. These changes leave the remaining freshness and memory candidates open.
+- P16-01 found local tooling trees and dependencies in a Composer archive. Export rules now exclude local metadata, generated graphs, the local lock file and installed dependencies. The rebuilt ZIP contains 123 entries and is 159,150 bytes. Every production file matches the working tree byte-for-byte. The extracted archive passed the isolated production-only consumer smoke with Runwire absent.
+- The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.
+
 ## 9. Open risks and decisions
 
-- 4.3 is proposed compatible target to preserve DBLayer ^4.2. Incompatible adapter/record/default/atomic contracts require explicit 5.0 decision, migration/rollout plan and consumer compatibility evidence.
-- Source targets are planning budgets, not predictions; do not fill cap artificially.
+- CacheLayer 4.3 remains the proposed compatible target for DBLayer's `^4.2` range. Incompatible adapter, record, default or atomic contracts require a CacheLayer major-version decision, a migration plan and consumer compatibility evidence.
+- Reconcile source growth against the pinned baseline after each phase. Prefer an existing path or a narrower candidate when the same contract can be delivered with less code.
 - Strict key invalidation and lock-to-publication fencing may be impossible across independent backend domains. Scope guarantees to actual authority, reject unsupported strict operation, preserve documented eventual disposable-cache modes.
 - PHP 8.6 native Scylla and upstream MongoDB test limitation require fresh evidence. Optional unsupported/blocked backend status is distinct from a passed test.
 - Authenticated encryption, SQL Server atomics, adaptive refresh and other P2 candidates must earn scope, complexity and dependency-free implementation; preserve explicit disposition.
-- No source or Composer changes, PR, merge, tag or publication authorized in this planning batch. Runtime tests and all implementation phases pending.
+- Continue with the source audit and consolidation. Release decisions require the remaining native, performance and exact-revision hosted evidence.

@@ -10,7 +10,7 @@ test('signed payloads are bound to their logical cache key', function () {
     $adapter = new ArrayCacheAdapter('tenant');
     $cache = new Cache(
         $adapter,
-        options: new CacheOptions(integrityKey: 'batch-two-secret'),
+        options: new CacheOptions(integrityKey: random_bytes(32)),
         namespace: 'tenant',
     );
     expect($cache->set('alice', ['role' => 'admin']))->toBeTrue();
@@ -28,7 +28,7 @@ test('signed payloads are bound to their logical cache key', function () {
 });
 
 test('signed payloads are bound to their logical cache namespace', function () {
-    $options = new CacheOptions(integrityKey: 'batch-two-secret');
+    $options = new CacheOptions(integrityKey: random_bytes(32));
     $sourceAdapter = new ArrayCacheAdapter('tenant-a');
     $targetAdapter = new ArrayCacheAdapter('tenant-b');
     $source = new Cache($sourceAdapter, options: $options, namespace: 'tenant-a');
@@ -51,10 +51,11 @@ test('signed payloads are bound to their logical cache namespace', function () {
 });
 
 test('legacy unbound signed payloads do not satisfy bound integrity', function () {
+    $integrityKey = random_bytes(32);
     $adapter = new ArrayCacheAdapter('tenant');
     $cache = new Cache(
         $adapter,
-        options: new CacheOptions(integrityKey: 'batch-two-secret'),
+        options: new CacheOptions(integrityKey: $integrityKey),
         namespace: 'tenant',
     );
 
@@ -67,7 +68,7 @@ test('legacy unbound signed payloads do not satisfy bound integrity', function (
         'namespace' => null,
     ]);
     $plain = 'cl2:' . $serialized;
-    $legacy = 'cl2-sig:' . hash_hmac('sha256', $plain, 'batch-two-secret') . ':' . $plain;
+    $legacy = 'cl2-sig:' . hash_hmac('sha256', $plain, $integrityKey) . ':' . $plain;
 
     $store = new ReflectionProperty($adapter, 'store');
     $store->setValue($adapter, ['tenant:d:legacy' => $legacy]);
@@ -81,7 +82,7 @@ test('signed tier promotion preserves the logical payload identity', function ()
     $l2 = new ArrayCacheAdapter('slow-tier');
     $cache = Cache::tiered(
         [$l1, $l2],
-        options: new CacheOptions(integrityKey: 'batch-two-secret'),
+        options: new CacheOptions(integrityKey: random_bytes(32)),
         namespace: 'logical-store',
     );
 
