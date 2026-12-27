@@ -9,6 +9,7 @@ use Infocyph\CacheLayer\Support\FilesystemTrust;
 final readonly class FileLockProvider implements LockProviderInterface
 {
     use GeneratesLockTokens;
+    use PollingLockProviderHelpers;
 
     private string $directory;
 
@@ -22,7 +23,7 @@ final readonly class FileLockProvider implements LockProviderInterface
             $directory ?? (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cachelayer_locks'),
             DIRECTORY_SEPARATOR,
         );
-        $this->retrySleepMicros = max(1_000, $retrySleepMicros);
+        $this->retrySleepMicros = self::normalizeRetrySleepMicros($retrySleepMicros);
     }
 
     /**
@@ -35,9 +36,7 @@ final readonly class FileLockProvider implements LockProviderInterface
             throw new \InvalidArgumentException('Lock lease duration must be finite and positive.');
         }
 
-        if (!is_finite($waitSeconds)) {
-            throw new \InvalidArgumentException('Lock wait duration must be finite.');
-        }
+        $deadline = self::retryDeadline($waitSeconds);
 
         $activeLocks = &self::activeRegistry();
         if (!$this->prepareDirectory()) {
@@ -53,15 +52,12 @@ final readonly class FileLockProvider implements LockProviderInterface
             return null;
         }
 
-        $deadline = microtime(true) + max(0.0, $waitSeconds);
         while (!flock($handle, LOCK_EX | LOCK_NB)) {
-            if (microtime(true) >= $deadline) {
+            if (!$this->waitForRetry($deadline)) {
                 fclose($handle);
 
                 return null;
             }
-
-            usleep($this->retrySleepMicros);
         }
 
         $token = self::generateToken();

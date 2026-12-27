@@ -90,6 +90,9 @@ cached. Use ``remember()`` for explicit computation:
 
 The remember path is get, miss, lock, recheck, resolve, save, and release. Lock
 waiting is bounded and cache hits perform no lock operation.
+The built-in polling lock providers use a monotonic deadline between acquisition
+attempts. A zero wait allows one immediate attempt. The retry deadline does not
+interrupt a synchronous backend call in progress.
 
 Use ``CacheOptions`` to set ``rememberLockWaitSeconds`` and
 ``rememberLockLeaseSeconds``. The defaults are five seconds of wait and a

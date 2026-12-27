@@ -76,7 +76,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Pending |
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
-| P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Pending |
+| P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Polling deadlines implemented. Remaining lock and counter contracts are open. |
 | P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Pending |
 | P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Pending |
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Pending |
@@ -158,7 +158,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | ATM08 | P1 | Native conditional TTL refresh | Pending |
 | ATM09 | P0 | Explicit atomic capability and scope descriptors | Pending |
 | ATM10 | P0 | Unknown-outcome and conditional-miss classification | Pending |
-| ATM11 | P1 | Bounded contention and cancellation contracts | Pending |
+| ATM11 | P1 | Bounded contention and cancellation contracts | Lock retry timing implemented in CNT09. Host cancellation and synchronous I/O limits remain open. |
 | ATM12 | P0 | Tagged atomic mutation semantics audit | Pending |
 
 ### Local memory and storage efficiency (P06)
@@ -237,7 +237,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | CNT06 | P0 | Counter overflow and malformed-state qualification | Pending |
 | CNT07 | P0 | Lock scope and authority descriptors | Pending |
 | CNT08 | P0 | Native lock renewal and loss handling | Pending |
-| CNT09 | P1 | Bounded lock acquisition with deadlines | Pending |
+| CNT09 | P1 | Bounded lock acquisition with deadlines | Built-in polling providers share a monotonic deadline and limit each retry sleep to the remaining wait. Synchronous calls in progress still depend on backend timeouts. |
 | CNT10 | P1 | Atomic counter network-round-trip optimization | Pending |
 
 ### Payload security and serialization (P11)
@@ -371,7 +371,8 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Verified locally and in hosted CI. | `02650f2` |
 | P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
-| P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Implementation and focused validation complete. | Capacity batch |
+| P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted release verification passed. | `45a377c` |
+| P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Implementation and focused validation complete. | Lock deadline batch |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
@@ -392,6 +393,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.
 - Groundwork commit `02650f2871843c7457f1fd1da7c8fe515edf7905` passed the normal pre-commit hook and [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52081111124) and [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52081110644) on draft PR #39.
 - P06-02 bounds disposable array storage while leaving default capacity and atomic support intact. A 100,000-write pressure run with a 1,024-entry and 400,000-byte budget retained 560 entries and 399,918 encoded bytes. PHP heap grew 14,672 bytes after warm-up. In seven interleaved default-path samples on PHP 8.5.4, median successful RPM changed by +2.33% for single writes and −1.20% for 100-item batches versus `02650f2`. A/A differences were −0.04% and −1.04%. This batch adds 3,555 production bytes and keeps the file count at 117. Encoded record accounting excludes PHP container overhead, tag metadata and pending writes.
+- P10-01 preserves the immediate first attempt and native ownership checks. The retry loop uses elapsed monotonic time, clamps sleeps and returns before issuing another attempt at an expired deadline. The PDO regression holds a successful second outcome behind contention and verifies that a one-millisecond budget leaves it unused. Focused lock and cache tests passed 35 tests and 141 assertions. The common native acquisition loop removes 634 production bytes from the capacity batch.
 
 ## 9. Open risks and decisions
 
