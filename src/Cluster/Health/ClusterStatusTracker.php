@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cluster\Health;
 
+use Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException;
+use Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+
 final class ClusterStatusTracker
 {
     private ?int $lastConsumeCount = null;
@@ -27,7 +31,12 @@ final class ClusterStatusTracker
     public function recordFailure(\Throwable $exception): void
     {
         $this->lastConsumedAt = time();
-        $this->lastConsumeError = $exception->getMessage();
+        $this->lastConsumeError = match (true) {
+            $exception instanceof ClusterTransportException => 'Invalidation transport failed.',
+            $exception instanceof CacheBackendException => 'Local cache backend failed.',
+            $exception instanceof ClusterCacheException => 'Local invalidation or cursor update failed.',
+            default => 'Unexpected invalidation consumer failure.',
+        };
     }
 
     public function recordRecovery(): void
@@ -43,6 +52,7 @@ final class ClusterStatusTracker
         ?string $oldestAvailableEventId,
         ?string $newestAvailableEventId,
         ?int $pendingEventCount,
+        ?int $oldestPendingEventAgeSeconds = null,
     ): ClusterStatus {
         return new ClusterStatus(
             $cluster,
@@ -56,6 +66,7 @@ final class ClusterStatusTracker
             $this->lastConsumeCount,
             $this->lastConsumeError,
             $this->lastRecoveryAt,
+            $oldestPendingEventAgeSeconds,
         );
     }
 }

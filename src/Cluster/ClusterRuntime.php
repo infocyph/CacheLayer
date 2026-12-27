@@ -201,6 +201,30 @@ final readonly class ClusterRuntime
             $oldest,
             $newest,
             $pending,
+            $this->oldestPendingAge($cursor, $oldest, $pending),
         );
+    }
+
+    private function oldestPendingAge(?string $cursor, ?string $oldest, ?int $pending): ?int
+    {
+        if ($pending === 0) {
+            return 0;
+        }
+        if ($oldest === null) {
+            return $pending === null ? 0 : null;
+        }
+
+        try {
+            $event = $this->transport->consumeAfter($this->cluster, $cursor, 1)->events[0] ?? null;
+        } catch (ClusterCacheException) {
+            return null;
+        }
+        if ($event === null) {
+            return $pending === null ? 0 : null;
+        }
+
+        $now = time();
+
+        return $event->createdAt <= $now ? $now - $event->createdAt : null;
     }
 }

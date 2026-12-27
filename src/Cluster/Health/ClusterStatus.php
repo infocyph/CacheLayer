@@ -18,5 +18,6 @@ final readonly class ClusterStatus
         public ?int $lastConsumeCount,
         public ?string $lastConsumeError,
         public ?int $lastRecoveryAt,
+        public ?int $oldestPendingEventAgeSeconds = null,
     ) {}
 }

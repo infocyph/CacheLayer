@@ -530,7 +530,16 @@ Cluster health status
 Use ``status()`` in a health endpoint or scheduled diagnostic. It returns a
 ``ClusterStatus`` value with the local cursor and update time, oldest/newest
 transport event IDs, pending-event count when the transport can calculate it,
-and the most recent consume count, error, and recovery time.
+and the most recent consume count, failure category, and recovery time.
+Exception details go to the caller of ``consume()``. The status snapshot
+keeps a fixed message for each failure category.
+
+``oldestPendingEventAgeSeconds`` measures the elapsed wall time since the
+oldest retained event after the cursor was created. It uses a bounded
+one-event read when the backlog is present or its count is unavailable.
+A caught-up cursor reports zero. A failed age query, an inconsistent
+snapshot, or an event timestamp ahead of the reader's clock reports
+``null``. Use the value as an operational lag estimate.
 
 .. code-block:: php
 
@@ -543,6 +552,10 @@ and the most recent consume count, error, and recovery time.
    if ($status->pendingEventCount !== null && $status->pendingEventCount > 10_000) {
        alertOnConsumerLag($status);
    }
+
+A failed Redis Stream read raises a transport error. The consumer preserves
+its cursor when it cannot read the stream, and recovery requires an observed
+history gap or an empty stream before clearing local data.
 
 The PDO transport implements detailed inspection. A custom transport that does
 not implement the optional inspection contract reports ``null`` for newest ID

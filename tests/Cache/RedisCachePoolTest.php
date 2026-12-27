@@ -407,6 +407,39 @@ test('Redis atomic counter initialization has exactly one winner under contentio
         ->and($counters->get('contended-counter'))->toBe(8);
 });
 
+test('a Redis Stream read failure preserves cursor progress and local cache data', function () use (&$redisFixtureRedisClient): void {
+    $cluster = 'stream-read-failure';
+    $transport = new \Infocyph\CacheLayer\Cluster\Transport\RedisStreamInvalidationTransport($redisFixtureRedisClient);
+    $event = \Infocyph\CacheLayer\Cluster\Event\InvalidationEvent::key($cluster, 'application', 'item', 'writer');
+    $cursor = new \Infocyph\CacheLayer\Cluster\Cursor\SqliteCursorStore(
+        ':memory:',
+        $cluster,
+        'reader',
+        'application',
+        'test-history',
+        new \PDO('sqlite::memory:'),
+    );
+    $cache = Cache::memory($cluster);
+    $recovery = new \Infocyph\CacheLayer\Cluster\Recovery\ClusterRecoveryManager($cache, $cursor, $transport, $cluster);
+    expect($transport->consumeAfter($cluster, null, 1)->events)->toBe([])
+        ->and($transport->oldestAvailableId($cluster))->toBeNull()
+        ->and($transport->newestAvailableId($cluster))->toBeNull();
+
+    $id = $transport->publish($event);
+    $cursor->advance($id);
+    expect($cache->set('item', 'value'))->toBeTrue()
+        ->and($redisFixtureRedisClient->set('cachelayer:invalidation:' . $cluster, 'invalid stream type'))->toBeTrue();
+
+    expect(fn() => $transport->consumeAfter($cluster, $id, 1))
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException::class)
+        ->and(fn() => $transport->newestAvailableId($cluster))
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException::class)
+        ->and(fn() => $recovery->recoverIfRequired())
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException::class)
+        ->and($cursor->current())->toBe($id)
+        ->and($cache->get('item'))->toBe('value');
+});
+
 test('Redis stale cleanup never deletes or overwrites a concurrent replacement', function () use (&$redisFixtureRedisClient): void {
     $key = 'cachelayer:guard:race';
 

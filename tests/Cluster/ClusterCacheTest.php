@@ -338,22 +338,50 @@ test('cluster status reports cursor position, pending events, and consume result
         throw new \RuntimeException('Integration fixture setup did not run.');
     }
 
-    $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', 'first', 'writer'));
-    $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', 'second', 'writer'));
+    $now = time();
+    $clusterFixture->transport->publish(new InvalidationEvent(
+        null,
+        'test-cluster',
+        'application',
+        InvalidationEventType::Key,
+        'first',
+        'writer',
+        $now - 120,
+    ));
+    $clusterFixture->transport->publish(new InvalidationEvent(
+        null,
+        'test-cluster',
+        'application',
+        InvalidationEventType::Key,
+        'second',
+        'writer',
+        $now + 120,
+    ));
 
     $before = $clusterFixture->nodeB->status();
     $clusterFixture->nodeB->consume(1);
     $after = $clusterFixture->nodeB->status();
+    $clusterFixture->nodeB->consume(1);
 
     expect($before->cursor)->toBeNull()
         ->and($before->oldestAvailableEventId)->toBe('1')
         ->and($before->newestAvailableEventId)->toBe('2')
         ->and($before->pendingEventCount)->toBe(2)
+        ->and($before->oldestPendingEventAgeSeconds)->toBeGreaterThanOrEqual(120)
         ->and($after->cursor)->toBe('1')
         ->and($after->cursorUpdatedAt)->toBeInt()
         ->and($after->pendingEventCount)->toBe(1)
+        ->and($after->oldestPendingEventAgeSeconds)->toBeNull()
         ->and($after->lastConsumeCount)->toBe(1)
-        ->and($after->lastConsumeError)->toBeNull();
+        ->and($after->lastConsumeError)->toBeNull()
+        ->and($clusterFixture->nodeB->status()->oldestPendingEventAgeSeconds)->toBe(0);
+});
+
+test('cluster status omits untrusted failure details', function (): void {
+    $tracker = new ClusterStatusTracker();
+    $tracker->recordFailure(new ClusterTransportException('sensitive connection details'));
+    expect($tracker->snapshot('cluster', 'node', null, null, null, null, null)->lastConsumeError)
+        ->toBe('Invalidation transport failed.');
 });
 
 test('cluster drain consumes a bounded sequence of event batches', function () use (&$clusterFixture): void {

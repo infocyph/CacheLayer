@@ -75,7 +75,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred buffers and array-cache capacity implemented. WeakMap and other storage capacity controls remain open. |
 | P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Pending |
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
-| P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
+| P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Redis Stream failure preservation and lag diagnostics verified. Cursor ownership and Node coherence audits remain open. |
 | P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Polling deadlines and all-or-nothing Redis and Valkey counter initialization with TTL implemented. Remaining lock and counter contracts are open. |
 | P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity rotation, bounded compression and wire-size selection verified. Native allocation and backend trust audits remain open. |
 | P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Pending |
@@ -157,7 +157,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | ATM07 | P1 | Native get-and-set | Pending |
 | ATM08 | P1 | Native conditional TTL refresh | Pending |
 | ATM09 | P0 | Explicit atomic capability and scope descriptors | Pending |
-| ATM10 | P0 | Unknown-outcome and conditional-miss classification | Pending |
+| ATM10 | P0 | Unknown-outcome and conditional-miss classification | Redis Stream inspection distinguishes failures from empty history. Atomic adapter outcome classification remains open. |
 | ATM11 | P1 | Bounded contention and cancellation contracts | Lock retry timing implemented in CNT09. Host cancellation and synchronous I/O limits remain open. |
 | ATM12 | P0 | Tagged atomic mutation semantics audit | Array compare-and-set rechecks the observed record, expiry and tags after encoding. Other adapters remain open. |
 
@@ -217,11 +217,11 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | CLU03 | P0 | In-flight resolver fencing during invalidation | Pending |
 | CLU04 | P0 | Durable event deduplication audit | Pending |
 | CLU05 | P1 | Namespace/key/tag event coalescing | Pending |
-| CLU06 | P1 | Bounded consumer backpressure | Pending |
-| CLU07 | P1 | Consumer lag and backlog metrics | Pending |
+| CLU06 | P1 | Bounded consumer backpressure | Existing drain caps both batch size and batch count. Verified a three-event backlog leaves the third event after two one-event batches. |
+| CLU07 | P1 | Consumer lag and backlog metrics | Status reports the oldest pending retained event's age. PDO reports a pending count. Redis Stream count is unavailable. |
 | CLU08 | P0 | Cursor ownership and concurrent-consumer audit | Pending |
 | CLU09 | P0 | Outbox transaction ordering and failure audit | Pending |
-| CLU10 | P0 | Retention-gap and recovery stress testing | Pending |
+| CLU10 | P0 | Retention-gap and recovery stress testing | Existing gap and restart tests pass. Redis read failures now preserve cursor and local cache state. Sustained recovery stress remains open. |
 | CLU11 | P0 | Node generation and APCu/SQLite coherence audit | Pending |
 | CLU12 | P1 | Bounded WAL, pruning and checkpoint lifecycle | Pending |
 
@@ -255,7 +255,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | SEC09 | P0 | Filesystem containment and race-condition audit | Pending |
 | SEC10 | P0 | TLS, credential and connection-policy audit | Pending |
 | SEC11 | P0 | Authentication-state fail-closed enforcement | Pending |
-| SEC12 | P0 | Sensitive metrics and diagnostic redaction | Pending |
+| SEC12 | P0 | Sensitive metrics and diagnostic redaction | Cluster status contains fixed failure messages. Exception handling remains with the caller. Other metrics and diagnostics remain open. |
 
 ### Memoization and runtime efficiency (P12)
 
@@ -278,11 +278,11 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | --- | --- | --- | --- |
 | OBS01 | P1 | Lightweight disabled-metrics path | The facade and any existing atomic capability bypass collection while disabled. Node and tier collectors retain separate ownership. |
 | OBS02 | P1 | Operation latency metrics | Pending |
-| OBS03 | P0 | Backend timeout and failure classification | Pending |
+| OBS03 | P0 | Backend timeout and failure classification | Cluster status classifies transport, local cache, cursor/application and unexpected failures. Native timeout classification remains open. |
 | OBS04 | P1 | Per-tier hit ratio and promotion metrics | Pending |
 | OBS05 | P1 | Resolver computation and stampede metrics | Pending |
 | OBS06 | P1 | Eviction and retained-memory metrics | Pending |
-| OBS07 | P1 | Cluster consumer lag metrics | Pending |
+| OBS07 | P1 | Cluster consumer lag metrics | Covered by CLU07 in the explicit status snapshot. |
 | OBS08 | P2 | OpenTelemetry semantic alignment | Pending |
 
 ## 6. Domain-specific implementation and acceptance contracts
@@ -374,10 +374,11 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
+| P09-01 | Redis Stream read classification, recovery preservation and status (CLU06/07/10, OBS03/07, SEC12) | DATA-02/03, OBS-01, TYPE, COMPAT-02 | Native Redis error and empty replies, cursor and local state, lag transitions, redaction and Sphinx | Focused validation passed. | Cluster read and status batch |
 | P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host and hosted verification passed. | `439ac5b` |
 | P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Host and hosted verification passed. | `53509ff` |
 | P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `94bc745` |
-| P11-02 | Wire-size compression crossover, compatible formats and closure decode reuse (SEC02/04–06, OPT03/18) | SEC-04, TYPE, MEM-01, PERF, COMPAT-02 | Fit at the configured signed-record limit, bounded gzip decode, undefined version rejection, closure fixtures and Sphinx | Focused validation passed. | Payload batch |
+| P11-02 | Wire-size compression crossover, compatible formats and closure decode reuse (SEC02/04–06, OPT03/18) | SEC-04, TYPE, MEM-01, PERF, COMPAT-02 | Fit at the configured signed-record limit, bounded gzip decode, undefined version rejection, closure fixtures and Sphinx | Full host commit gate and strict Sphinx passed. | `43b9c82` |
 | P13-01 | Collector bypass for facade and atomic operations (OBS01 and OPT21) | OBS-01, PERF, COMPAT-02 | Toggle with existing atomic capability, default-path throughput and strict Sphinx | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `e06c170` |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
@@ -401,6 +402,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.
 - Groundwork commit `02650f2871843c7457f1fd1da7c8fe515edf7905` passed the normal pre-commit hook and [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52081111124) and [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52081110644) on draft PR #39.
 - P06-02 bounds disposable array storage while leaving default capacity and atomic support intact. A 100,000-write pressure run with a 1,024-entry and 400,000-byte budget retained 560 entries and 399,918 encoded bytes. PHP heap grew 14,672 bytes after warm-up. In seven interleaved default-path samples on PHP 8.5.4, median successful RPM changed by +2.33% for single writes and −1.20% for 100-item batches versus `02650f2`. A/A differences were −0.04% and −1.04%. This batch adds 3,555 production bytes and keeps the file count at 117. Encoded record accounting excludes PHP container overhead, tag metadata and pending writes.
+- P09-01 reproduced Redis read failures treated as empty history. With native phpredis 6.2.0, empty stream reads returned arrays and failed reads returned false. The transport now detects failures before recovery can clear local data or change cursor progress. Status calculates oldest retained pending age with at most one extra bounded read. Focused tests passed 64 tests and 265 assertions. [Redis XREAD](https://redis.io/docs/latest/commands/xread/) and [Redis XRANGE](https://redis.io/docs/latest/commands/xrange/).
 - P10-01 preserves the immediate first attempt and native ownership checks. The retry loop uses elapsed monotonic time, clamps sleeps and returns before issuing another attempt at an expired deadline. The PDO regression holds a successful second outcome behind contention and verifies that a one-millisecond budget leaves it unused. Focused lock and cache tests passed 35 tests and 141 assertions. The common native acquisition loop removes 634 production bytes from the capacity batch.
 - P10-02 reproduced a partial mutation on both native providers when the first counter update succeeded and expiration was rejected. Initialization now stores the exact decimal value and TTL in a single server command. Updates retain native integer arithmetic, the existing expiration, and one client round trip. The focused native run passed 7 tests and 41 assertions, including separate-process contention. Counter-only ACLs must allow `SET` on the counter namespace. [Redis SET](https://redis.io/docs/latest/commands/set/) and [Valkey SET](https://valkey.io/commands/set/).
 - P11-01 keeps the existing authenticated envelope. Operators can deploy readers that accept both keys before switching writes. Previous keys enable read compatibility only, and ordinary overwrites or expiry retire old records. Focused tests cover active-key writes, rollback reads, unchanged identity binding, sensitive configuration parameters and invalid lists.
