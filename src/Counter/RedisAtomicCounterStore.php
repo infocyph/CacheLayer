@@ -13,13 +13,16 @@ final readonly class RedisAtomicCounterStore implements AtomicCounterStoreInterf
     private const string COUNTER_PREFIX = 'cachelayer:counter:';
 
     private const string INCREMENT_SCRIPT = <<<'LUA'
-local existed = redis.call('EXISTS', KEYS[1])
-redis.call('INCRBY', KEYS[1], ARGV[1])
-if existed == 0 and tonumber(ARGV[2]) > 0 then
-    redis.call('EXPIRE', KEYS[1], ARGV[2])
+if redis.call('EXISTS', KEYS[1]) == 0 then
+    if ARGV[2] == '-1' then
+        redis.call('SET', KEYS[1], ARGV[1])
+    else
+        redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+    end
+    return { ARGV[1], '1' }
 end
-local value = redis.call('GET', KEYS[1])
-return { value, existed == 0 and '1' or '0' }
+redis.call('INCRBY', KEYS[1], ARGV[1])
+return { redis.call('GET', KEYS[1]), '0' }
 LUA;
 
     private string $namespace;

@@ -381,7 +381,10 @@ test('Redis atomic counters preserve TTL, decrement, overflow, and invalid-value
 
     $redisFixtureRedisClient->set('cachelayer:counter:tests:max', (string) PHP_INT_MAX);
     expect($counters->get('max'))->toBe(PHP_INT_MAX)
-        ->and(fn () => $counters->increment('max'))->toThrow(AtomicCounterException::class);
+        ->and(fn () => $counters->increment('max'))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('max'))->toBe(PHP_INT_MAX)
+        ->and(fn () => $counters->increment('invalid-ttl', ttlSeconds: PHP_INT_MAX))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('invalid-ttl'))->toBeNull();
 
     $redisFixtureRedisClient->set('cachelayer:counter:tests:out-of-range', '9223372036854775808');
     $redisFixtureRedisClient->set('cachelayer:counter:tests:malformed', '12x');

@@ -26,11 +26,13 @@ logical namespace.
 
 ``increment()`` and ``decrement()`` execute as one Redis/Valkey operation.
 When a positive TTL is supplied, it is assigned only when that key is first
-created; later increments do not extend the fixed window. Each operation
-returns ``AtomicCounterValue`` with the resulting ``value`` and an
-``initialized`` flag. The Lua operation reads the resulting counter back as an
-exact decimal string before returning it, so values above JavaScript/Lua's
-2^53 precision boundary remain exact. Values outside PHP's integer range and
+created; later increments do not extend the fixed window. Redis and Valkey
+initialize the value and its expiration in the same ``SET``. Counter-only
+backend ACLs must allow ``SET`` for the counter keyspace. A TTL rejected by the
+server during initialization leaves the key absent. Each operation returns
+``AtomicCounterValue`` with the resulting ``value`` and an ``initialized`` flag.
+The Lua operation returns the counter value in decimal string form to preserve
+values above Lua's 2^53 precision boundary. Values outside PHP's integer range and
 malformed stored values fail closed with ``AtomicCounterException``.
 
 .. code-block:: php

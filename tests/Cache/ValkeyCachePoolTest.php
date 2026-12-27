@@ -143,7 +143,9 @@ test('Valkey atomic counters stay isolated from cache clear and preserve exact i
         ->and($counters->get('window'))->toBe($large - 2);
 
     $valkeyFixtureValkeyClient->set('cachelayer:counter:valkey-tests:invalid', '9223372036854775808');
-    expect(fn () => $counters->get('invalid'))->toThrow(AtomicCounterException::class);
+    expect(fn () => $counters->get('invalid'))->toThrow(AtomicCounterException::class)
+        ->and(fn () => $counters->decrement('invalid-ttl', ttlSeconds: PHP_INT_MAX))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('invalid-ttl'))->toBeNull();
 });
 
 test('Valkey atomic counter initialization has exactly one winner under contention', function () use ($valkeyHost, $valkeyPort, $valkeyPassword, &$valkeyFixtureValkeyClient): void {
