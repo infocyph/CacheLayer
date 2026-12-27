@@ -387,6 +387,23 @@ test('metrics collector exports hit and miss counters', function () use (&$featu
         ->and($metrics[$adapter]['set'] ?? 0)->toBeGreaterThanOrEqual(1);
 });
 
+test('facade and atomic metrics can be disabled and re-enabled', function (): void {
+    $cache = Cache::memory('metrics-switch');
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected an atomic memory cache.');
+    expect($cache->get('missing'))->toBeNull()
+        ->and($cache->exportMetrics()['array']['get'] ?? 0)->toBe(1);
+
+    $cache->setMetricsCollector(null);
+    expect($cache->set('ordinary', 1))->toBeTrue()
+        ->and($atomic->setIfAbsent('claim', 2))->toBeTrue()
+        ->and($cache->exportMetrics())->toBe([]);
+
+    $cache->setMetricsCollector(new InMemoryCacheMetricsCollector());
+    expect($atomic->getAndDelete('claim'))->toBe(2)
+        ->and($cache->exportMetrics()['array']['atomic_get_and_delete_hit'] ?? 0)->toBe(1)
+        ->and($cache->exportMetrics()['array']['get'] ?? 0)->toBe(0);
+});
+
 test('metrics export hook receives snapshot', function () use (&$featuresFixtureCache): void {
     $snapshot = null;
 

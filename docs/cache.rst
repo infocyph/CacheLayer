@@ -247,6 +247,16 @@ stampede protection, atomic capability discovery, metrics, and fail-open policy
 live in the ``Cache`` facade. Prefer the facade unless the narrower adapter
 behavior is intentional.
 
+Operation metrics
+-----------------
+
+``Cache`` collects operation counts by default. Call
+``$cache->setMetricsCollector(null)`` to disable counting for the facade and
+its atomic operations, including an atomic facade obtained earlier. While
+disabled, ``exportMetrics()`` returns an empty snapshot and still calls any
+configured export hook. Pass a collector to resume counting. Node and tier
+adapters manage their own metrics separately.
+
 Authentication-state capability
 --------------------------------
 

@@ -45,7 +45,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function __construct(
         private readonly InternalCachePoolInterface $adapter,
         ?LockProviderInterface $lockProvider = null,
-        private CacheMetricsCollectorInterface $metrics = new InMemoryCacheMetricsCollector(),
+        private ?CacheMetricsCollectorInterface $metrics = new InMemoryCacheMetricsCollector(),
         ?CacheOptions $options = null,
         private readonly string $namespace = 'default',
     ) {
@@ -492,7 +492,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function exportMetrics(): array
     {
-        $snapshot = $this->readableMetricsSnapshot($this->metrics->export());
+        $snapshot = $this->readableMetricsSnapshot($this->metrics?->export() ?? []);
         if ($this->metricsExportHook !== null) {
             ($this->metricsExportHook)($snapshot);
         }
@@ -818,7 +818,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     #[\Override]
-    public function setMetricsCollector(CacheMetricsCollectorInterface $metrics): self
+    public function setMetricsCollector(?CacheMetricsCollectorInterface $metrics): self
     {
         $this->metrics = $metrics;
         $this->atomicCapability?->setMetricsCollector($metrics);
@@ -1016,7 +1016,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     private function metric(string $name, int $amount = 1): void
     {
         if ($amount > 0) {
-            $this->metrics->increment($this->adapter::class, $name, $amount);
+            $this->metrics?->increment($this->adapter::class, $name, $amount);
         }
     }
 

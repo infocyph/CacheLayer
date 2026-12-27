@@ -20,13 +20,13 @@ final class AtomicCache implements AtomicCacheInterface
     public function __construct(
         private readonly AtomicCachePoolInterface $adapter,
         private readonly CacheOptions $options,
-        private CacheMetricsCollectorInterface $metrics,
+        private ?CacheMetricsCollectorInterface $metrics,
     ) {}
 
     public static function fromAdapter(
         InternalCachePoolInterface $adapter,
         CacheOptions $options,
-        CacheMetricsCollectorInterface $metrics,
+        ?CacheMetricsCollectorInterface $metrics,
     ): ?self {
         if (!$adapter instanceof AtomicCachePoolInterface) {
             return null;
@@ -121,7 +121,7 @@ final class AtomicCache implements AtomicCacheInterface
     }
 
     /** @internal */
-    public function setMetricsCollector(CacheMetricsCollectorInterface $metrics): void
+    public function setMetricsCollector(?CacheMetricsCollectorInterface $metrics): void
     {
         $this->metrics = $metrics;
     }
@@ -151,6 +151,6 @@ final class AtomicCache implements AtomicCacheInterface
 
     private function metric(string $name): void
     {
-        $this->metrics->increment($this->adapter::class, $name);
+        $this->metrics?->increment($this->adapter::class, $name);
     }
 }
