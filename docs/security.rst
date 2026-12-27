@@ -25,8 +25,13 @@ Implemented Hardening
 * ``CachePayloadCodec`` supports signed payloads (HMAC-SHA256).
 * Signed payloads are rejected when integrity verification fails.
 * When an integrity key is configured, unsigned payloads are rejected.
-* Maximum payload size can be enforced at decode time.
-* Compressed payload expansion is capped before deserialization.
+* The default 8 MiB payload limit covers the complete stored record and the
+  serialized record before compression or after expansion. A finite limit
+  bounds gzip expansion before deserialization. Setting the limit to
+  ``null`` removes these byte checks.
+* Compression is used when the gzip marker and Base64 representation take
+  fewer bytes than the plain record. Readers accept the existing version-2
+  plain and gzip records and the identity-bound signed envelope.
 * Per-cache codec policy can:
 
   * block top-level Closure payloads
@@ -37,8 +42,10 @@ Implemented Hardening
 * ``ClosureSerializer`` accepts only ``Closure`` and
   ``SignedClosureSerializer`` verifies HMAC-SHA256 before decoding.
 * Closure payloads remain executable and may retain captured objects or request
-  state. Signing proves integrity, not that captures are safe for another
-  process or request.
+  state. Verify that captures are safe for the process or request using them.
+  Opt-in native objects can run application serialization callbacks. Native
+  decoding and application callbacks can allocate memory independently of the
+  array-graph traversal budget.
 
 Per-instance construction API:
 
@@ -74,6 +81,14 @@ writers still use the current key. Once every reader has both keys, switch
 ``previousIntegrityKeys``. Retire the old key after old records expire, are
 overwritten, or are cleared. During rollback, keep both keys in the reader
 configuration until records written with the new key are no longer needed.
+
+Record format compatibility
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Unrecognized record formats are treated as misses. Deploy readers that support
+the chosen format before changing writer settings. Let old records expire or
+clear the affected cache namespace when retiring a format. A change to readers,
+compression, or accepted signing keys does not rewrite stored records.
 
 2) ``phpFiles`` Adapter Guardrails
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

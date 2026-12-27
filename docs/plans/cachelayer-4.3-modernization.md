@@ -77,7 +77,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Pending |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Pending |
 | P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Polling deadlines and all-or-nothing Redis and Valkey counter initialization with TTL implemented. Remaining lock and counter contracts are open. |
-| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity key rotation implemented. Remaining payload and backend trust audits are open. |
+| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity rotation, bounded compression and wire-size selection verified. Native allocation and backend trust audits remain open. |
 | P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Pending |
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Facade metric collection can be disabled. Remaining diagnostics are open. |
 | P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | Pending |
@@ -92,7 +92,7 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | --- | --- | --- |
 | OPT01 | Reduce cache-item allocations | Pending |
 | OPT02 | Eliminate redundant record serialization | Pending |
-| OPT03 | Reduce repeated payload decoding | Pending |
+| OPT03 | Reduce repeated payload decoding | Closure hydration decodes Base64 once. Other adapter decode paths remain open. |
 | OPT04 | Optimize local native-value operations | Pending |
 | OPT05 | Consolidate redundant key validation | PSR bulk facade methods now share one key-format validation pass. Other adapter paths remain open. |
 | OPT06 | Consolidate TTL calculation | Pending |
@@ -107,7 +107,7 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | OPT15 | Reduce unnecessary SQLite/PDO queries | Pending |
 | OPT16 | Optimize WeakMap pruning | Pending |
 | OPT17 | Reduce filesystem metadata calls | Pending |
-| OPT18 | Optimize compression crossover thresholds | Pending |
+| OPT18 | Optimize compression crossover thresholds | Writes compare the complete plain and compressed record sizes. Backend-specific CPU and network crossover measurements remain open. |
 | OPT19 | Bound deferred-write retention | Pending |
 | OPT20 | Bound process-local metadata | Pending |
 | OPT21 | Minimize metrics and logging overhead | Facade collector bypass measured under OBS01. Adapter diagnostics remain open. |
@@ -245,11 +245,11 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | ID | Priority | Candidate / acceptance scope | State |
 | --- | --- | --- | --- |
 | SEC01 | P1 | Integrity-key rotation | Writes use the active key. Reads accept up to four configured previous keys with the existing record format and identity binding. |
-| SEC02 | P1 | Explicit payload format/version lifecycle | Pending |
+| SEC02 | P1 | Explicit payload format/version lifecycle | Reads accept the existing v2 formats and identity-bound signature envelope. Unknown versions miss. Deployment and retirement behavior is documented. |
 | SEC03 | P0 | Backend-specific payload size enforcement | Pending |
-| SEC04 | P0 | Bounded encode/decode work and memory | Pending |
-| SEC05 | P0 | Compressed payload amplification audit | Pending |
-| SEC06 | P0 | Closure and nested-object serialization audit | Pending |
+| SEC04 | P0 | Bounded encode/decode work and memory | Stored, serialized and expanded byte limits and array-graph depth/node checks verified. Native allocation and backend limits remain open. |
+| SEC05 | P0 | Compressed payload amplification audit | Verified finite-limit decode bounds before deserialization and plain fallback when the Base64 representation expands a write. |
+| SEC06 | P0 | Closure and nested-object serialization audit | Verified top-level closure opt-in and default object policy. Application callbacks and captured object graphs remain a deployment trust boundary. |
 | SEC07 | P2 | Optional authenticated encryption evaluation | Pending |
 | SEC08 | P0 | Executable PHP cache trust-boundary audit | Pending |
 | SEC09 | P0 | Filesystem containment and race-condition audit | Pending |
@@ -370,13 +370,14 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P01-01 | Baseline diagnostics, PDO and Redis return contracts, fixture input boundaries and Memcached type model | FLOW-02, TYPE, SEC, DATA-02/03 | PHPStan, Psalm, native backend regressions and exact Memcached signature | Verified locally and in hosted CI. | `02650f2` |
 | P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Verified locally and in hosted CI. | `02650f2` |
 | P02-02 | Consolidate PSR bulk key validation and result conversion (OPT05/11) | COMPAT-02, MEM-01, PERF | Iterable string and numeric keys, duplicates, null versus miss, validation before I/O, matched bulk reads | Focused validation complete. | Bulk consolidation batch |
-| P04-01 | Keep array conditional mutations atomic across serialization callbacks (ATM12) | CORE-01, DATA-06, COMPAT-02 | Fiber barriers for insert, replace, tag invalidation, consumption and deferred writes | Focused validation complete. | Array atomic batch |
+| P04-01 | Keep array conditional mutations atomic across serialization callbacks (ATM12) | CORE-01, DATA-06, COMPAT-02 | Fiber barriers for insert, replace, tag invalidation, consumption and deferred writes | Full host commit gate passed. | `3aa9548` |
 | P05-01 | Resolver lock and jitter options (POL05/06) | COMPAT-02, DATA-06, CONFIG-02 | Default and custom wait/lease, TTL safety, invalid option rejection and Sphinx | Verified locally and in hosted CI. | `02650f2` |
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
 | P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host and hosted verification passed. | `439ac5b` |
 | P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Host and hosted verification passed. | `53509ff` |
 | P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `94bc745` |
+| P11-02 | Wire-size compression crossover, compatible formats and closure decode reuse (SEC02/04–06, OPT03/18) | SEC-04, TYPE, MEM-01, PERF, COMPAT-02 | Fit at the configured signed-record limit, bounded gzip decode, undefined version rejection, closure fixtures and Sphinx | Focused validation passed. | Payload batch |
 | P13-01 | Collector bypass for facade and atomic operations (OBS01 and OPT21) | OBS-01, PERF, COMPAT-02 | Toggle with existing atomic capability, default-path throughput and strict Sphinx | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `e06c170` |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
@@ -394,7 +395,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - P01-01 preserves native Memcached CAS token types and PHPForge's detector settings. The Psalm configuration imports the installed PHPForge checks and uses the repository's existing Memcached stub. Fixture signing keys are generated outside the timed benchmark methods. The PDO subprocess selects fixed event data from a named scenario, and cache race subprocesses validate their numeric worker ordinal separately from the JSON connection configuration. These fixtures preserve independent-process ordering, rollback, and cache race coverage. Psalm and PHPStan pass with the production decoder and rules intact.
 - P02-01 removed `CacheTagSnapshots` and reused the existing cache result owner. Reads still fetch tag generations once per batch, preserve numeric logical keys and reject stale snapshots. Array bulk and single paths share record hydration. The working tree has 117 production PHP files and 547,549 bytes. On PHP 8.5.4 with CLI OPcache disabled, five interleaved samples per lane of validated 100-key memory reads measured +11.06% plain and +8.86% tagged median RPM. A/A differences were −1.55% and −0.39%. Earlier read samples had unchanged peak allocated heap. Sustained and native-backend comparisons remain pending. The proposed Runwire memoizer consolidation was dropped after the request-scope sample regressed.
 - P02-02 removed a second facade key-format pass and a temporary result index. Focused tests passed 66 tests and 360 assertions. In five interleaved samples on PHP 8.5.4 with CLI OPcache disabled, validated 100-key memory reads measured +8.18% median RPM for plain string keys and +5.80% for tagged numeric-string keys versus `53509ff`. A/A differences were +0.30% and +0.53%, with unchanged peak allocated heap. The candidate uses 117 production PHP files and 551,939 bytes.
-- P04-01 reproduced four conditional mutation failures with cooperative Fibers on one array adapter instance. It rechecks the observed raw record after hydration, rechecks liveness and tag generations after replacement encoding, and preserves writes queued while a consume is suspended. Changes after reads of already-encoded scalar records require no special upper-tier or cross-process contract. The batch retains the existing record format and public facade calls.
+- P04-01 reproduced four conditional mutation failures with cooperative Fibers on one array adapter instance. It rechecks the observed raw record after hydration, rechecks liveness and tag generations after replacement encoding, and preserves writes queued while a consume is suspended. Focused validation passed 30 tests and 184 assertions. The default scalar path skips callback-specific rechecks. The first default compare-and-set sample exposed a 5.44% regression. After narrowing the rechecks, the recorded difference was −1.49%, with +4.86% A/A variance. The claim/consume result was +4.26%, with +0.70% A/A variance. The noisy compare-and-set result remains inconclusive.
 - P05-01 preserves default `remember()` behavior and adds opt-in jitter and lock timing settings. P06-01 bounds pending keys per adapter, preserves replacements and new entries across an in-flight flush, and keeps Node SQLite entries queued after a failed transaction. These changes leave the remaining freshness and memory candidates open.
 - P16-01 found local tooling trees and dependencies in a Composer archive. Export rules now exclude local metadata, generated graphs, the local lock file and installed dependencies. The rebuilt ZIP contains 123 entries and is 159,150 bytes. Every production file matches the working tree byte-for-byte. The extracted archive passed the isolated production-only consumer smoke with Runwire absent.
 - The preceding host release-guard run passed Pest with 535 tests and 2,164 assertions. Its single Psalm finding was resolved in P01-01. Independent PSR-6/16 suites on PHP 8.5.4 completed with 338 tests, 469 assertions and the two existing long-key skips. Strict Sphinx passed. Hosted release readiness is tracked in draft PR #39.
@@ -403,6 +404,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - P10-01 preserves the immediate first attempt and native ownership checks. The retry loop uses elapsed monotonic time, clamps sleeps and returns before issuing another attempt at an expired deadline. The PDO regression holds a successful second outcome behind contention and verifies that a one-millisecond budget leaves it unused. Focused lock and cache tests passed 35 tests and 141 assertions. The common native acquisition loop removes 634 production bytes from the capacity batch.
 - P10-02 reproduced a partial mutation on both native providers when the first counter update succeeded and expiration was rejected. Initialization now stores the exact decimal value and TTL in a single server command. Updates retain native integer arithmetic, the existing expiration, and one client round trip. The focused native run passed 7 tests and 41 assertions, including separate-process contention. Counter-only ACLs must allow `SET` on the counter namespace. [Redis SET](https://redis.io/docs/latest/commands/set/) and [Valkey SET](https://valkey.io/commands/set/).
 - P11-01 keeps the existing authenticated envelope. Operators can deploy readers that accept both keys before switching writes. Previous keys enable read compatibility only, and ordinary overwrites or expiry retire old records. Focused tests cover active-key writes, rollback reads, unchanged identity binding, sensitive configuration parameters and invalid lists.
+- P11-02 reproduced a signed write rejected at a limit that accommodated the plain record. Compression now compares the full record markers and Base64 size before choosing gzip. Unknown formats still miss. Closure decoding reuses its first Base64 result. Focused payload, containment and closure tests passed 62 tests and 224 assertions. Byte limits still allow trusted application callbacks to allocate their own memory.
 - P13-01 preserves the default collector and the metrics interface used by third-party facades. Focused tests passed 35 tests and 154 assertions. In seven interleaved PHP 8.5.4 samples of validated memory-cache reads with CLI OPcache disabled, median RPM changed −0.22% with metrics enabled and +4.29% with metrics disabled versus `94bc745`. The A/A difference was +0.20%. These are component measurements.
 
 ## 9. Open risks and decisions

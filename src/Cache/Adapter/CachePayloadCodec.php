@@ -127,7 +127,8 @@ final readonly class CachePayloadCodec
         $threshold = $this->options->compressionThreshold;
         if ($threshold !== null && strlen($serialized) >= $threshold && function_exists('gzencode')) {
             $compressed = gzencode($serialized, $this->options->compressionLevel);
-            if (is_string($compressed) && strlen($compressed) < strlen($serialized)) {
+            if (is_string($compressed)
+                && strlen(self::COMPRESSED_PREFIX) + 4 * intdiv(strlen($compressed) + 2, 3) < strlen($payload)) {
                 $payload = self::COMPRESSED_PREFIX . base64_encode($compressed);
             }
         }

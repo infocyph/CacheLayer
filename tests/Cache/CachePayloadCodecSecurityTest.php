@@ -166,11 +166,30 @@ test('payload codec bounds decompressed payload size', function () {
         ->and($reader->decode($compressed))->toBeNull();
 });
 
-test('payload codec does not decode legacy payload markers', function () {
+test('compression keeps a plain record when the base64 envelope would be larger', function (): void {
+    $value = hash('sha256', 'compression-crossover-fixture', true) . str_repeat('a', 24);
+    $key = random_bytes(32);
+    $plain = new CachePayloadCodec(new CacheOptions(integrityKey: $key));
+    $plainRecord = $plain->encode($value, null, storageIdentity: 'fixture', key: 'record');
+    $codec = new CachePayloadCodec(new CacheOptions(
+        integrityKey: $key,
+        maxPayloadBytes: strlen($plainRecord),
+        compressionThreshold: 1,
+    ));
+
+    expect($codec->encode($value, null, storageIdentity: 'fixture', key: 'record'))->toBe($plainRecord)
+        ->and($codec->decode($plainRecord, 'fixture', 'record')?->value)->toBe($value);
+});
+
+test('payload codec rejects unknown markers and record format versions', function () {
     $codec = new CachePayloadCodec();
+    $current = $codec->encode('value', null);
+    $unknown = str_replace('s:6:"format";i:2;', 's:6:"format";i:3;', $current);
 
     expect($codec->decode('imx-gz:payload'))->toBeNull()
-        ->and($codec->decode('imx-sig-v1:payload'))->toBeNull();
+        ->and($codec->decode('imx-sig-v1:payload'))->toBeNull()
+        ->and($codec->decode($unknown))->toBeNull()
+        ->and($codec->decode($current)?->value)->toBe('value');
 });
 
 
