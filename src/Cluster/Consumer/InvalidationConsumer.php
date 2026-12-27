@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cluster\Consumer;
 
 use Infocyph\CacheLayer\Cluster\Cursor\CursorStoreInterface;
+use Infocyph\CacheLayer\Cluster\Cursor\SqliteCursorStore;
 use Infocyph\CacheLayer\Cluster\Event\InvalidationEvent;
 use Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException;
 use Infocyph\CacheLayer\Cluster\Health\ClusterStatusTracker;
@@ -48,7 +49,11 @@ final readonly class InvalidationConsumer
                     $this->handler->handle($event);
                 }
 
-                $this->cursorStore->advance($id);
+                if ($this->cursorStore instanceof SqliteCursorStore) {
+                    $this->cursorStore->replaceIfCurrent($cursor, $id);
+                } else {
+                    $this->cursorStore->advance($id);
+                }
                 $cursor = $id;
             }
 

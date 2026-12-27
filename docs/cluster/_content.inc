@@ -524,6 +524,12 @@ sub-minute propagation, use a framework scheduler that supports it or a
 supervised worker. Ensure the scheduler prevents overlapping runs on the same
 node, or make each invocation deliberately short and bounded.
 
+The SQLite cursor checks its previous position before advancing after local
+invalidation. If another consumer has moved the same cursor, the older run
+stops and can retry from the current position. An overlapping run may already
+have applied an invalidation, so continue to use one scheduled consumer per
+cursor scope to avoid duplicate work.
+
 Cluster health status
 ~~~~~~~~~~~~~~~~~~~~~
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Tests\Cluster\Support;
 
+use Closure;
+
 use Infocyph\CacheLayer\Cluster\Event\InvalidationBatch;
 use Infocyph\CacheLayer\Cluster\Event\InvalidationEvent;
 use Infocyph\CacheLayer\Cluster\Transport\InvalidationTransportInspectorInterface;
@@ -16,6 +18,9 @@ final class InMemoryInvalidationTransport implements InvalidationTransportInspec
     private int $nextId = 1;
 
     public ?InvalidationBatch $forcedBatch = null;
+
+    /** @var (Closure(): void)|null */
+    public ?Closure $beforeRead = null;
 
     /**
      * @throws \Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException
@@ -32,6 +37,10 @@ final class InMemoryInvalidationTransport implements InvalidationTransportInspec
             $this->events[$cluster] ?? [],
             static fn(InvalidationEvent $event): bool => (int) $event->id > $after,
         );
+
+        if ($this->beforeRead !== null) {
+            ($this->beforeRead)();
+        }
 
         return new InvalidationBatch(array_slice($events, 0, $limit));
     }

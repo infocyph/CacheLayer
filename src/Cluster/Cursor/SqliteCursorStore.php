@@ -10,9 +10,13 @@ use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
 use Infocyph\CacheLayer\Node\NodeCacheConfig;
 use PDO;
 use PDOException;
+use PDOStatement;
 
 final readonly class SqliteCursorStore implements CursorStoreInterface
 {
+    private const string SCOPE = 'cluster_name = :cluster AND node_id = :node_id '
+        . 'AND namespace_name = :namespace AND transport_identity = :transport_identity';
+
     private const string TABLE = 'cachelayer_cluster_cursors_v3';
 
     private string $cluster;
@@ -66,14 +70,39 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     #[\Override]
     public function current(): ?string
     {
-        $cursor = $this->read(
-            'SELECT last_event_id FROM ' . self::TABLE . ' '
-            . 'WHERE cluster_name = :cluster AND node_id = :node_id '
-            . 'AND namespace_name = :namespace AND transport_identity = :transport_identity LIMIT 1',
+        $cursor = $this->query(
+            'SELECT last_event_id FROM ' . self::TABLE . ' WHERE ' . self::SCOPE,
             'Unable to read the cluster cursor.',
-        );
+        )->fetchColumn();
 
         return is_string($cursor) && $cursor !== '' ? $cursor : null;
+    }
+
+    /**
+     * @internal
+     * @throws ClusterCacheException
+     */
+    public function initializeIfMissing(): bool
+    {
+        return $this->write(null, initializeOnly: true);
+    }
+
+    /**
+     * @internal
+     * @throws ClusterCacheException
+     */
+    public function replaceIfCurrent(?string $expected, ?string $eventId): void
+    {
+        $updated = $this->query(
+            'UPDATE ' . self::TABLE . ' SET last_event_id = :event_id, updated_at = :updated_at '
+            . 'WHERE ' . self::SCOPE . ' AND last_event_id IS :expected',
+            'Unable to update the cluster cursor.',
+            [':event_id' => $eventId, ':updated_at' => time(), ':expected' => $expected],
+        )->rowCount();
+
+        if ($updated !== 1 && ($expected !== null || !$this->write($eventId, initializeOnly: true))) {
+            throw new ClusterCacheException('The cluster cursor changed during invalidation. Retry from its current position.');
+        }
     }
 
     /**
@@ -82,7 +111,10 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     #[\Override]
     public function requiresRecovery(): bool
     {
-        return !$this->scopeExists();
+        return $this->query(
+            'SELECT 1 FROM ' . self::TABLE . ' WHERE ' . self::SCOPE,
+            'Unable to inspect the scoped cluster cursor.',
+        )->fetchColumn() === false;
     }
 
     /**
@@ -100,12 +132,10 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     #[\Override]
     public function updatedAt(): ?int
     {
-        $updatedAt = $this->read(
-            'SELECT updated_at FROM ' . self::TABLE . ' '
-            . 'WHERE cluster_name = :cluster AND node_id = :node_id '
-            . 'AND namespace_name = :namespace AND transport_identity = :transport_identity LIMIT 1',
+        $updatedAt = $this->query(
+            'SELECT updated_at FROM ' . self::TABLE . ' WHERE ' . self::SCOPE,
             'Unable to read the cluster cursor update time.',
-        );
+        )->fetchColumn();
 
         return is_int($updatedAt) || (is_string($updatedAt) && ctype_digit($updatedAt))
             ? (int) $updatedAt
@@ -130,48 +160,22 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     }
 
     /**
+     * @param array<string, int|string|null> $values
+     * @psalm-return PDOStatement<mixed>
      * @throws ClusterCacheException
      */
-    private function read(string $sql, string $failureMessage): mixed
+    private function query(string $sql, string $failureMessage, array $values = []): PDOStatement
     {
         try {
             $statement = $this->connection->prepare($sql);
-            $statement->execute($this->scopeParameters());
+            if ($statement === false || !$statement->execute($this->scopeParameters() + $values)) {
+                throw new ClusterCacheException($failureMessage);
+            }
 
-            return $statement->fetchColumn();
+            return $statement;
         } catch (PDOException $exception) {
             throw new ClusterCacheException($failureMessage, 0, $exception);
         }
-    }
-
-    /**
-     * @param array<string, string> $parameters
-     * @throws ClusterCacheException
-     */
-    private function rowExists(string $sql, array $parameters, string $failureMessage): bool
-    {
-        try {
-            $statement = $this->connection->prepare($sql);
-            $statement->execute($parameters);
-
-            return $statement->fetchColumn() !== false;
-        } catch (PDOException $exception) {
-            throw new ClusterCacheException($failureMessage, 0, $exception);
-        }
-    }
-
-    /**
-     * @throws ClusterCacheException
-     */
-    private function scopeExists(): bool
-    {
-        return $this->rowExists(
-            'SELECT 1 FROM ' . self::TABLE . ' '
-            . 'WHERE cluster_name = :cluster AND node_id = :node_id '
-            . 'AND namespace_name = :namespace AND transport_identity = :transport_identity LIMIT 1',
-            $this->scopeParameters(),
-            'Unable to inspect the scoped cluster cursor.',
-        );
     }
 
     /** @return array<string, string> */
@@ -188,22 +192,18 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     /**
      * @throws ClusterCacheException
      */
-    private function write(?string $eventId): void
+    private function write(?string $eventId, bool $initializeOnly = false): bool
     {
-        try {
-            $statement = $this->connection->prepare(
-                'INSERT INTO ' . self::TABLE . ' '
-                . '(cluster_name, node_id, namespace_name, transport_identity, last_event_id, updated_at) '
-                . 'VALUES (:cluster, :node_id, :namespace, :transport_identity, :event_id, :updated_at) '
-                . 'ON CONFLICT(cluster_name, node_id, namespace_name, transport_identity) DO UPDATE SET '
-                . 'last_event_id = excluded.last_event_id, updated_at = excluded.updated_at',
-            );
-            $statement->execute($this->scopeParameters() + [
-                ':event_id' => $eventId,
-                ':updated_at' => time(),
-            ]);
-        } catch (PDOException $exception) {
-            throw new ClusterCacheException('Unable to update the cluster cursor.', 0, $exception);
-        }
+        $conflict = $initializeOnly ? 'DO NOTHING'
+            : 'DO UPDATE SET last_event_id = excluded.last_event_id, updated_at = excluded.updated_at';
+
+        return $this->query(
+            'INSERT INTO ' . self::TABLE . ' '
+            . '(cluster_name, node_id, namespace_name, transport_identity, last_event_id, updated_at) '
+            . 'VALUES (:cluster, :node_id, :namespace, :transport_identity, :event_id, :updated_at) '
+            . 'ON CONFLICT(cluster_name, node_id, namespace_name, transport_identity) ' . $conflict,
+            'Unable to update the cluster cursor.',
+            [':event_id' => $eventId, ':updated_at' => time()],
+        )->rowCount() === 1;
     }
 }

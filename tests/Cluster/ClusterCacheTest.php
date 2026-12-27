@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cluster;
 
 use Infocyph\CacheLayer\Cluster\ClusterCache;
+use Fiber;
 use FilesystemIterator;
 use PDO;
 use RecursiveDirectoryIterator;
@@ -331,6 +332,32 @@ test('scoped cursor persists across runtime restart and reset', function () use 
     $cursor->reset(null);
     expect($cursor->current())->toBeNull()
         ->and($cursor->requiresRecovery())->toBeFalse();
+});
+
+test('an overlapping consumer cannot move a SQLite cursor backwards', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+
+    $transport = $clusterFixture->transport;
+    $cluster = $clusterFixture->clusterConfigB;
+    $fast = $clusterFixture->nodeB;
+    $slow = ClusterCache::create($clusterFixture->nodeConfigB, $cluster, $transport);
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'one', 'writer'));
+    $latest = $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'two', 'writer'));
+
+    $transport->beforeRead = static function (): void {
+        Fiber::suspend();
+    };
+    $reader = new Fiber(fn(): int => $slow->consume(1));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue();
+    $transport->beforeRead = null;
+
+    expect($fast->consume(2))->toBe(2)
+        ->and(fn(): mixed => $reader->resume())->toThrow(ClusterCacheException::class, 'cursor changed')
+        ->and($fast->status()->cursor)->toBe($latest)
+        ->and($slow->consume(1))->toBe(0);
 });
 
 test('cluster status reports cursor position, pending events, and consume results', function () use (&$clusterFixture): void {

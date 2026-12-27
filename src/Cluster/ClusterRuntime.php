@@ -9,6 +9,7 @@ use Infocyph\CacheLayer\Cluster\Consumer\InvalidationConsumer;
 use Infocyph\CacheLayer\Cluster\Consumer\InvalidationHandler;
 use Infocyph\CacheLayer\Cluster\Coordinator\ClusterCoordinator;
 use Infocyph\CacheLayer\Cluster\Cursor\CursorStoreInterface;
+use Infocyph\CacheLayer\Cluster\Cursor\SqliteCursorStore;
 use Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException;
 use Infocyph\CacheLayer\Cluster\Health\ClusterStatus;
 use Infocyph\CacheLayer\Cluster\Health\ClusterStatusTracker;
@@ -176,10 +177,15 @@ final readonly class ClusterRuntime
     public function skipEventAfterClear(string $eventId): void
     {
         ClusterInput::eventId($eventId);
+        $cursor = $this->cursorStore instanceof SqliteCursorStore ? $this->cursorStore->current() : null;
         if (!$this->cache->clear()) {
             throw new ClusterCacheException('Unable to clear the local cache before skipping a cluster event.');
         }
-        $this->cursorStore->advance($eventId);
+        if ($this->cursorStore instanceof SqliteCursorStore) {
+            $this->cursorStore->replaceIfCurrent($cursor, $eventId);
+        } else {
+            $this->cursorStore->advance($eventId);
+        }
     }
 
     public function status(): ClusterStatus
