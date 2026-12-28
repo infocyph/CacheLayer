@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Closure;
+use Infocyph\CacheLayer\Cache\CacheBatchResults;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Psr\Cache\CacheItemInterface;
@@ -17,6 +18,8 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     private const int SWEEP_INTERVAL = 8;
 
     private readonly string $ns;
+
+    private int $mutation = 0;
 
     private int $operationsSinceSweep = 0;
 
@@ -60,12 +63,13 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             return false;
         }
 
-        $current = $this->getItem($key);
-        if (!$current->isHit() || $current->get() !== $expected) {
+        $mutation = $this->mutation;
+        $current = $this->atomicItem($key);
+        if (!$current->isHit() || $current->get() !== $expected || $this->mutation !== $mutation) {
             return false;
         }
 
-        return $this->persistItem($replacement, $expiration);
+        return $this->persistItem($replacement, $expiration, $mutation, $current);
     }
 
     /**
@@ -76,9 +80,10 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     {
         $this->discardDeferredKey($key);
 
-        $current = $this->getItem($key);
-        if (!$current->isHit()) {
-            return $current;
+        $mutation = $this->mutation;
+        $current = $this->atomicItem($key);
+        if (!$current->isHit() || $this->mutation !== $mutation) {
+            return new CacheItem($this, $key);
         }
 
         $this->deleteItem($key);
@@ -103,16 +108,18 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             return false;
         }
 
-        if ($this->getItem($item->getKey())->isHit()) {
+        $mutation = $this->mutation;
+        if ($this->atomicItem($item->getKey())->isHit() || $this->mutation !== $mutation) {
             return false;
         }
 
-        return $this->persistItem($item, $expiration);
+        return $this->persistItem($item, $expiration, $mutation);
     }
 
     #[\Override]
     public function clear(): bool
     {
+        ++$this->mutation;
         $this->scalarStore = [];
         $this->weakRefs = [];
         $this->weakExpires = [];
@@ -127,6 +134,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     #[\Override]
     public function deleteItem(string $key): bool
     {
+        ++$this->mutation;
         $this->discardDeferredKey($key);
         $mapped = $this->map($key);
         unset($this->scalarStore[$mapped], $this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
@@ -180,14 +188,12 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             return $this->genericMiss($key);
         }
 
+        $blob = $this->scalarStore[$mapped];
+
         return $this->genericFromBlobWithInvalidator(
             $key,
-            $this->scalarStore[$mapped],
-            function () use ($mapped): bool {
-                unset($this->scalarStore[$mapped]);
-
-                return true;
-            },
+            $blob,
+            fn(): bool => $this->discardObservedScalar($mapped, $blob),
         );
     }
 
@@ -230,14 +236,23 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
                 ? $this->genericMiss($key)
                 : $this->genericItemFromRecord($key, $record);
             if ($blob !== null && $record === null) {
-                $staleScalar[] = $mapped;
+                $staleScalar[$mapped] = $blob;
             }
         }
-        foreach ($staleScalar as $mapped) {
-            unset($this->scalarStore[$mapped]);
+        foreach ($staleScalar as $mapped => $blob) {
+            $this->discardObservedScalar($mapped, $blob);
         }
 
         return $items;
+    }
+
+    /** @param list<string> $tags */
+    #[\Override]
+    public function rotateTagGenerations(array $tags): bool
+    {
+        ++$this->mutation;
+
+        return parent::rotateTagGenerations($tags);
     }
 
     /**
@@ -278,9 +293,56 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return true;
     }
 
+    /** @throws \Psr\Cache\InvalidArgumentException */
+    private function atomicItem(string $key): CacheItem
+    {
+        $item = $this->getItem($key);
+        $tags = $item->getTagGenerations();
+        if ($tags === [] || CacheBatchResults::tagSnapshotMatches(
+            $tags,
+            $this->getTagGenerations(array_map(strval(...), array_keys($tags))),
+        )) {
+            return $item;
+        }
+
+        return new CacheItem($this, $key);
+    }
+
+    private function discardObservedScalar(string $mapped, string $blob): bool
+    {
+        if (($this->scalarStore[$mapped] ?? null) === $blob) {
+            unset($this->scalarStore[$mapped]);
+        }
+
+        return true;
+    }
+
     private function map(string $key): string
     {
         return $this->ns . ':d:' . $key;
+    }
+
+    /**
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    private function persistEncoded(
+        CacheItemInterface $item,
+        string $mapped,
+        ?int $expiresAt,
+        ?int $expectedMutation,
+        ?CacheItem $expectedHit,
+    ): bool {
+        $blob = $this->encodeItem($item, $expiresAt);
+        if ($expectedMutation !== null && ($this->mutation !== $expectedMutation
+            || $expectedHit?->isHit() === false || CachePayloadCodec::isExpired($expiresAt))) {
+            return false;
+        }
+        unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
+        $this->scalarStore[$mapped] = $blob;
+        ++$this->mutation;
+
+        return true;
     }
 
     /**
@@ -288,8 +350,12 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
      * @throws \InvalidArgumentException
      * @throws \RuntimeException
      */
-    private function persistItem(CacheItemInterface $item, array $expires): bool
-    {
+    private function persistItem(
+        CacheItemInterface $item,
+        array $expires,
+        ?int $expectedMutation = null,
+        ?CacheItem $expectedHit = null,
+    ): bool {
         $mapped = $this->map($item->getKey());
         $value = $item->get();
 
@@ -309,15 +375,12 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
                 ? $item->getTagGenerations()
                 : [];
             unset($this->scalarStore[$mapped]);
+            ++$this->mutation;
 
             return true;
         }
 
-        $blob = $this->encodeItem($item, $expires['expiresAt']);
-        unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
-        $this->scalarStore[$mapped] = $blob;
-
-        return true;
+        return $this->persistEncoded($item, $mapped, $expires['expiresAt'], $expectedMutation, $expectedHit);
     }
 
     private function pruneCollected(): void

@@ -55,6 +55,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
             $adapter instanceof \Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter => $adapter->isAuthoritative(),
             $adapter instanceof Adapter\ArrayCacheAdapter => $adapter->supportsAtomicCache(),
             $adapter instanceof Adapter\TieredCacheAdapter,
+            $adapter instanceof Adapter\WeakMapCacheAdapter,
             $adapter instanceof Adapter\NullCacheAdapter => false,
             default => true,
         };

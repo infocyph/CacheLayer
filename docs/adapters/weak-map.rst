@@ -20,7 +20,10 @@ object keys. The sweep releases metadata for collected or expired objects.
 Strongly referenced objects and encoded scalar entries remain subject to
 their own lifetimes.
 
-Use when you specifically want object lifecycle-aware caching.
+Use this adapter for disposable object lifecycle-aware caching. CacheLayer
+reports it as non-authoritative because a weak value can disappear when its
+last strong reference is released. Atomic operations honor tag generations
+and reject an overlapping change when a serialization callback suspends.
 
 Example
 -------
@@ -28,8 +31,9 @@ Example
 .. code-block:: php
 
    use Infocyph\CacheLayer\Cache\Cache;
+   use Infocyph\CacheLayer\Cache\CacheOptions;
 
-   $cache = Cache::weakMap('objects');
+   $cache = Cache::weakMap('objects', new CacheOptions(allowObjects: true));
    $dto = (object) ['id' => 42, 'name' => 'Ada'];
 
    $cache->set('dto.42', $dto, 30);
