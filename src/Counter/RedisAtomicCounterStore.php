@@ -277,15 +277,22 @@ LUA;
 
     /**
      * @param list<string> $arguments
+     * @return array<mixed>|int
      * @throws AtomicCounterException
      */
-    private function execute(string $script, array $arguments): mixed
+    private function execute(string $script, array $arguments): array|int
     {
         try {
-            return $this->client->eval($script, $arguments, 1);
+            /** @var mixed $reply An injected native client can return an error or unexpected response. */
+            $reply = $this->client->eval($script, $arguments, 1);
         } catch (\RedisException|\RedisClusterException $failure) {
-            throw new AtomicCounterException('Unable to update atomic counter.', 0, $failure);
+            throw new AtomicCounterException('Atomic counter request failed.', 0, $failure);
         }
+        if (!is_array($reply) && !is_int($reply)) {
+            throw new AtomicCounterException('Atomic counter request returned an invalid reply.');
+        }
+
+        return $reply;
     }
 
     /**

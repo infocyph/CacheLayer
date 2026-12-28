@@ -182,9 +182,7 @@ final class PdoLockProvider implements LockProviderInterface
             try {
                 $statement = $this->pdo->prepare($sql);
                 $statement->execute($parameters);
-                $result = $statement->fetchColumn();
-                $acquired = $advisoryKeys === null ? (string) $result === '1' : self::isDatabaseTrue($result);
-                if ($acquired) {
+                if (self::isDatabaseTrue($statement->fetchColumn())) {
                     $this->activeTokens[$lockKey] = $token;
 
                     return new LockHandle($lockKey, $token, $advisoryKeys, $leaseSeconds);

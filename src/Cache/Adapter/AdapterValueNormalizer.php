@@ -94,12 +94,22 @@ final class AdapterValueNormalizer
         return $out;
     }
 
+    public static function nullableString(mixed $value): ?string
+    {
+        return is_string($value) ? $value : null;
+    }
+
     public static function pdoDriver(\PDO $connection): string
     {
         /** @var mixed $driver PDO subclasses may override getAttribute(). */
         $driver = $connection->getAttribute(\PDO::ATTR_DRIVER_NAME);
 
         return is_string($driver) ? $driver : '';
+    }
+
+    public static function pdoInteger(mixed $value): ?int
+    {
+        return is_int($value) || (is_string($value) && ctype_digit($value)) ? (int) $value : null;
     }
 
     public static function pdoPayload(mixed $value): ?string

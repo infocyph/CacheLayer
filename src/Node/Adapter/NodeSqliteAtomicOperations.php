@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Node\Adapter;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
+
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
@@ -153,12 +155,11 @@ trait NodeSqliteAtomicOperations
     {
         $this->assertWritableTransaction();
         $mapped = $this->mapData($key);
-        $observed = $this->fencedStatement(
+        $previous = AdapterValueNormalizer::nullableString($this->fencedStatement(
             'SELECT payload FROM ' . self::TABLE . ' WHERE namespace = :namespace AND cache_key = :key '
             . 'AND (expires_at IS NULL OR expires_at > ' . self::FENCE_CLOCK . ')',
             [':namespace' => $this->namespace, ':key' => $mapped],
-        )->fetchColumn();
-        $previous = is_string($observed) ? $observed : null;
+        )->fetchColumn());
         if ($previous !== null) {
             $record = $this->decodeRecordFromBlob($previous, $key);
             if (str_starts_with($previous, self::FENCE_PREFIX)

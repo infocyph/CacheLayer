@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cluster\Cursor;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
+
 use Infocyph\CacheLayer\Cluster\ClusterInput;
 use Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException;
 use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
@@ -70,12 +72,12 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     #[\Override]
     public function current(): ?string
     {
-        $cursor = $this->query(
+        $cursor = AdapterValueNormalizer::nullableString($this->query(
             'SELECT last_event_id FROM ' . self::TABLE . ' WHERE ' . self::SCOPE,
             'Unable to read the cluster cursor.',
-        )->fetchColumn();
+        )->fetchColumn());
 
-        return is_string($cursor) && $cursor !== '' ? $cursor : null;
+        return $cursor === '' ? null : $cursor;
     }
 
     /**
@@ -132,14 +134,10 @@ final readonly class SqliteCursorStore implements CursorStoreInterface
     #[\Override]
     public function updatedAt(): ?int
     {
-        $updatedAt = $this->query(
+        return AdapterValueNormalizer::pdoInteger($this->query(
             'SELECT updated_at FROM ' . self::TABLE . ' WHERE ' . self::SCOPE,
             'Unable to read the cluster cursor update time.',
-        )->fetchColumn();
-
-        return is_int($updatedAt) || (is_string($updatedAt) && ctype_digit($updatedAt))
-            ? (int) $updatedAt
-            : null;
+        )->fetchColumn());
     }
 
     /**

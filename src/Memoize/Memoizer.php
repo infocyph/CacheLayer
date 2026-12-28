@@ -231,13 +231,14 @@ final class Memoizer
         float $ttl,
     ): mixed {
         $bucket = $owner === null ? $this->staticCache : ($this->objectCache[$owner] ?? []);
+        /** @var ExpiringMemoizedValue|null $current Configured TTL buckets contain expiring entries. */
         $current = $bucket[$key] ?? null;
-        if ($current instanceof ExpiringMemoizedValue && $current->isLive()) {
+        if ($current?->isLive()) {
             ++$this->hits;
 
             return $current->result();
         }
-        if ($current instanceof ExpiringMemoizedValue) {
+        if ($current !== null) {
             $this->discardExpired($owner, $key, $bucket);
         }
         unset($bucket, $current);
@@ -267,8 +268,9 @@ final class Memoizer
         } else {
             $bucket = $this->objectCache[$owner] ?? [];
         }
+        /** @var ExpiringMemoizedValue|null $current Configured TTL buckets contain expiring entries. */
         $current = $bucket[$key] ?? null;
-        if ($current instanceof ExpiringMemoizedValue && $current->isLive()) {
+        if ($current?->isLive()) {
             return;
         }
         if ($owner !== null && !isset($this->objectCache[$owner])
