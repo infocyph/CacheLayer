@@ -60,6 +60,7 @@ final class ClusterCache
             $status,
             replayOriginEvents: !$cluster->invalidateLocallyFirst,
             coalesceInvalidations: $cluster->coalesceInvalidations,
+            maxBatchKeys: $node->options->maxBatchKeys,
         );
 
         return new ClusterRuntime(

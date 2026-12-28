@@ -440,6 +440,16 @@ test('a Redis Stream read failure preserves cursor progress and local cache data
         ->and($cache->get('item'))->toBe('value');
 });
 
+test('Redis can split expiring bulk writes into bounded pipelines', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('chunked-pipeline', client: $redisFixtureRedisClient, options: new CacheOptions(redisPipelineChunkSize: 2));
+    $values = ['a' => 0, 'b' => false, 'c' => null, 'd' => 'fourth', 'e' => ['last']];
+
+    expect($cache->setMultiple($values, 300))->toBeTrue()
+        ->and($cache->getMultiple(array_keys($values)))->toBe($values)
+        ->and(fn() => new CacheOptions(redisPipelineChunkSize: 0))
+        ->toThrow(CacheInvalidArgumentException::class);
+});
+
 test('Redis stale cleanup never deletes or overwrites a concurrent replacement', function () use (&$redisFixtureRedisClient): void {
     $key = 'cachelayer:guard:race';
 

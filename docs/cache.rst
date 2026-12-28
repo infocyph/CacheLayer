@@ -66,6 +66,12 @@ adapter batch contract. ``saveDeferred()`` queues items and ``commit()`` uses
 the same native bulk persistence path. Metrics distinguish batch operation
 count from key count.
 
+Set ``CacheOptions(maxBatchKeys: 200)`` to cap the number of keys submitted
+in a facade batch, including duplicates. The facade rejects an oversized
+array or stops reading an oversized iterable before sending any data to the
+backend. Use ``null`` for the default uncapped facade. The deferred queue
+has its own limit.
+
 Set ``CacheOptions(maxDeferredEntries: 1000)`` to cap each built-in adapter's
 deferred queue by distinct pending keys. When the queue is full,
 ``saveDeferred()`` returns ``false`` for a new key. An existing pending key

@@ -33,6 +33,17 @@ Atomic coordination requires an authoritative Redis connection. Do not point
 security-sensitive replay/state coordination at an asynchronously replicated
 read endpoint. Use dedicated, untagged coordination keys.
 
+Expiring bulk writes
+--------------------
+
+Set ``CacheOptions(redisPipelineChunkSize: 250)`` to send at most 250
+expiring writes per pipeline on standalone Redis or Valkey. The default
+``null`` keeps a single pipeline. Each chunk makes a separate round trip.
+A failed chunk stops further writes. Earlier writes and successful writes
+within the failed chunk can remain visible. The option bounds commands per
+pipeline. Permanent writes still use ``MSET``, and values are encoded before
+the first write.
+
 DSN notes:
 
 * host/port parsed from DSN

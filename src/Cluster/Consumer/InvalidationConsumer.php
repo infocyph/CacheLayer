@@ -27,6 +27,7 @@ final readonly class InvalidationConsumer
         private ClusterStatusTracker $status,
         private bool $replayOriginEvents = false,
         private bool $coalesceInvalidations = false,
+        private ?int $maxBatchKeys = null,
     ) {}
 
     /**
@@ -101,11 +102,12 @@ final readonly class InvalidationConsumer
         $last = $cursor;
         $group = null;
         $identifiers = [];
+        $groupLimit = min(self::MAX_COALESCED_IDENTIFIERS, $this->maxBatchKeys ?? self::MAX_COALESCED_IDENTIFIERS);
         foreach ($events as $event) {
             $id = $this->validateEvent($event, $last);
             $next = $this->shouldApply($event) ? $event : null;
             if ($last !== null && $last !== $cursor
-                && (count($identifiers) >= self::MAX_COALESCED_IDENTIFIERS || $this->endsGroup($group, $next))) {
+                && (count($identifiers) >= $groupLimit || $this->endsGroup($group, $next))) {
                 $this->applyGroup($cursor, $last, $group, $identifiers);
                 $cursor = $last;
                 $identifiers = [];

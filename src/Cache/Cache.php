@@ -477,7 +477,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function deleteItems(array $keys): bool
     {
-        $keys = CacheInput::keys($keys);
+        $keys = CacheInput::keys($keys, $this->options->maxBatchKeys);
         $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys));
         $this->metric('delete_batch');
         $this->metric('delete_batch_keys', count($keys));
@@ -492,7 +492,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function deleteMultiple(iterable $keys): bool
     {
-        return $this->deleteItems(CacheInput::materializeKeys($keys));
+        return $this->deleteItems(CacheInput::materializeKeys(CacheInput::boundedBatch($keys, $this->options->maxBatchKeys)));
     }
 
     #[\Override]
@@ -549,7 +549,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function getItems(array $keys = []): iterable
     {
-        $keys = CacheInput::keys($keys);
+        $keys = CacheInput::keys($keys, $this->options->maxBatchKeys);
         if ($keys === []) {
             return [];
         }
@@ -583,7 +583,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function getMultiple(iterable $keys, mixed $default = null): iterable
     {
-        $keys = CacheInput::materializeKeys($keys);
+        $keys = CacheInput::materializeKeys(CacheInput::boundedBatch($keys, $this->options->maxBatchKeys));
 
         return CacheBatchResults::values($keys, $this->getItems($keys), $default);
     }
@@ -767,7 +767,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function setMultiple(iterable $values, mixed $ttl = null): bool
     {
         $normalized = [];
-        foreach ($values as $key => $value) {
+        foreach (CacheInput::boundedBatch($values, $this->options->maxBatchKeys) as $key => $value) {
             if (!is_string($key) && !is_int($key)) {
                 throw new CacheInvalidArgumentException('Bulk cache keys must be strings or integers.');
             }

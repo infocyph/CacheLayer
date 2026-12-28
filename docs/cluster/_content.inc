@@ -116,7 +116,8 @@ Cluster identity, nodes, and namespaces
 ``coalesceInvalidations``
    Defaults to ``false``. Enable it to apply adjacent invalidations of the
    same type and namespace as a group. Key and tag groups hold up to 200
-   identifiers. The cursor advances after the group succeeds. ``consume()``
+   identifiers, further limited by the Node facade's ``maxBatchKeys`` option.
+   The cursor advances after the group succeeds. ``consume()``
    still reports the number of events read from the transport.
 
 The Node Cache ``namespace`` is distinct from the cluster name. A namespace is

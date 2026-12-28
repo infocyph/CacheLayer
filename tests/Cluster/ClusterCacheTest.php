@@ -758,6 +758,32 @@ test('a failed coalesced delete retains the preceding cursor boundary and can re
         ->and($runtime->cache()->has('fixed'))->toBeFalse();
 });
 
+test('coalesced invalidation respects the facade batch admission limit', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $config = new NodeCacheConfig(
+        $clusterFixture->nodeConfigB->sqliteFile,
+        'application',
+        apcuEnabled: false,
+        options: new \Infocyph\CacheLayer\Cache\CacheOptions(maxBatchKeys: 1),
+    );
+    $runtime = ClusterCache::create(
+        $config,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $clusterFixture->transport,
+    );
+    foreach (['first', 'second'] as $key) {
+        $runtime->cache()->set($key, 'stale');
+        $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', $key, 'writer'));
+    }
+
+    expect($runtime->consume())->toBe(2)
+        ->and($runtime->status()->cursor)->toBe('2')
+        ->and($runtime->cache()->has('first'))->toBeFalse()
+        ->and($runtime->cache()->has('second'))->toBeFalse();
+});
+
 test('consumer keeps its cursor when local invalidation returns false', function () use (&$clusterFixture): void {
     if ($clusterFixture === null) {
         throw new \RuntimeException('Integration fixture setup did not run.');

@@ -12,6 +12,36 @@ use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 /** @internal */
 final class CacheInput
 {
+    /**
+     * @template K
+     * @template V
+     * @param iterable<K, V> $entries
+     * @return iterable<K, V>
+     * @throws CacheInvalidArgumentException
+     */
+    public static function boundedBatch(iterable $entries, ?int $maximum): iterable
+    {
+        if ($maximum === null) {
+            return $entries;
+        }
+        if (is_array($entries)) {
+            self::limitKeys($entries, $maximum);
+
+            return $entries;
+        }
+
+        return (static function () use ($entries, $maximum): \Generator {
+            $count = 0;
+            foreach ($entries as $key => $entry) {
+                if (++$count > $maximum) {
+                    throw new CacheInvalidArgumentException("A batch supports at most {$maximum} keys.");
+                }
+
+                yield $key => $entry;
+            }
+        })();
+    }
+
     /** @throws CacheInvalidArgumentException */
     public static function expiryTimestamp(int $ttl, int $now): int
     {
@@ -51,8 +81,11 @@ final class CacheInput
      * @return list<string>
      * @throws CacheInvalidArgumentException
      */
-    public static function keys(array $keys): array
+    public static function keys(array $keys, ?int $maximum = null): array
     {
+        if ($maximum !== null) {
+            self::limitKeys($keys, $maximum);
+        }
         $validated = [];
         foreach ($keys as $key) {
             if (!is_string($key)) {

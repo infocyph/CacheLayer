@@ -427,7 +427,7 @@ LUA;
         }
 
         return ($plain === [] || $this->redis->mset($plain) === true)
-            && ($expiring === [] || $this->saveExpiring($expiring));
+            && ($expiring === [] || RedisConnection::writeExpiring($this->redis, $expiring, $this->options()->redisPipelineChunkSize));
     }
 
     private static function deleteSucceeded(mixed $result): bool
@@ -553,20 +553,5 @@ LUA;
         }
 
         return true;
-    }
-
-    /** @param list<array{0:string, 1:int, 2:string}> $records */
-    private function saveExpiring(array $records): bool
-    {
-        $pipeline = AdapterValueNormalizer::redisPipeline($this->redis->multi(\Redis::PIPELINE));
-        if ($pipeline === null) {
-            return false;
-        }
-        foreach ($records as [$key, $ttl, $blob]) {
-            $pipeline->setex($key, $ttl, $blob);
-        }
-        $results = $pipeline->exec();
-
-        return AdapterValueNormalizer::completeWriteBatch($results, count($records));
     }
 }

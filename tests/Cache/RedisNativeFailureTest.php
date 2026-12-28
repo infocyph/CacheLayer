@@ -100,6 +100,25 @@ final class RedisNativeFailureTest extends TestCase
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \LogicException
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws CacheBackendException
+     * @throws RuntimeException
+     */
+    public function testExpiringPipelineStopsAfterTheFirstFailedChunk(): void
+    {
+        $client = $this->createMock(Redis::class);
+        $client->expects(self::exactly(2))->method('multi')->with(Redis::PIPELINE)->willReturnSelf();
+        $client->expects(self::exactly(4))->method('setex');
+        $client->expects(self::exactly(2))->method('exec')->willReturnOnConsecutiveCalls([true, true], false);
+
+        $cache = Cache::redis('pipeline-chunk-failure', client: $client, options: new CacheOptions(redisPipelineChunkSize: 2));
+
+        self::assertFalse($cache->setMultiple(['a' => 1, 'b' => 2, 'c' => 3, 'd' => 4, 'e' => 5], 60));
+    }
+
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \LogicException
      * @throws RuntimeException
      */
     public function testAtomicConsumeDistinguishesMissFromBackendFailure(): void

@@ -9,6 +9,7 @@ use Redis;
 use RuntimeException;
 use Throwable;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
 use Infocyph\CacheLayer\Tests\Support\AtomicCounterProcessProbe;
@@ -58,6 +59,15 @@ afterEach(function () use (&$valkeyFixtureCache): void {
 test('valkey adapter stores and retrieves values', function () use (&$valkeyFixtureCache): void {
     expect($valkeyFixtureCache->set('foo', 'bar'))->toBeTrue()
         ->and($valkeyFixtureCache->get('foo'))->toBe('bar');
+});
+
+test('Valkey inherits bounded expiring write pipelines', function () use (&$valkeyFixtureValkeyClient): void {
+    $cache = Cache::valkey('valkey-tests', client: $valkeyFixtureValkeyClient, options: new CacheOptions(redisPipelineChunkSize: 2));
+    $entries = ['one' => 1, 'two' => null, 'three' => false, 'four' => 4, 'five' => 5];
+
+    expect($cache->setMultiple($entries, 30))->toBeTrue()
+        ->and($cache->getMultiple(array_keys($entries)))->toBe($entries)
+        ->and($cache->has('two'))->toBeTrue();
 });
 
 test('valkey adapter supports remember lock path', function () use (&$valkeyFixtureCache): void {

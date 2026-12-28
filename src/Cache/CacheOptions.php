@@ -30,24 +30,30 @@ final readonly class CacheOptions
         public ?int $rememberTtlJitterPercent = null,
         #[\SensitiveParameter]
         array $previousIntegrityKeys = [],
+        public ?int $redisPipelineChunkSize = null,
+        public ?int $maxBatchKeys = null,
     ) {
         if ($integrityKey === '') {
             throw new CacheInvalidArgumentException('The payload integrity key must be null or non-empty.');
         }
-        if ($maxPayloadBytes !== null && $maxPayloadBytes < 1) {
-            throw new CacheInvalidArgumentException('The maximum payload size must be positive or null.');
-        }
-        if ($compressionThreshold !== null && $compressionThreshold < 1) {
-            throw new CacheInvalidArgumentException('The compression threshold must be positive or null.');
-        }
+        self::requirePositive($maxPayloadBytes, 'maximum payload size');
+        self::requirePositive($compressionThreshold, 'compression threshold');
         if ($compressionLevel < 1 || $compressionLevel > 9) {
             throw new CacheInvalidArgumentException('The compression level must be between 1 and 9.');
         }
-        if ($maxDeferredEntries !== null && $maxDeferredEntries < 1) {
-            throw new CacheInvalidArgumentException('The maximum number of deferred entries must be positive or null.');
-        }
+        self::requirePositive($maxDeferredEntries, 'maximum number of deferred entries');
+        self::requirePositive($redisPipelineChunkSize, 'Redis pipeline chunk size');
+        self::requirePositive($maxBatchKeys, 'maximum number of keys in a batch');
         $this->previousIntegrityKeys = self::validatePreviousIntegrityKeys($integrityKey, $previousIntegrityKeys);
         $this->validateRememberPolicy();
+    }
+
+    /** @throws CacheInvalidArgumentException */
+    private static function requirePositive(?int $value, string $setting): void
+    {
+        if ($value !== null && $value < 1) {
+            throw new CacheInvalidArgumentException("The {$setting} must be positive or null.");
+        }
     }
 
     /**

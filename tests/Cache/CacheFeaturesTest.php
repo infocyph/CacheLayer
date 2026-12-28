@@ -267,6 +267,34 @@ test('freshness validates all timer settings', function (): void {
         ->and(fn (): FreshnessPolicy => new FreshnessPolicy(10, 30, adaptive: true))->toThrow(CacheInvalidArgumentException::class);
 });
 
+test('a configured batch key limit rejects oversized requests before any mutation', function (): void {
+    $cache = Cache::memory('batch-budget', options: new CacheOptions(maxBatchKeys: 2));
+    $cache->set('first', true);
+    $keys = static function (): \Generator {
+        yield 'first';
+        yield 'second';
+        yield 'first';
+        throw new RuntimeException('The key iterable continued after the configured limit.');
+    };
+    $values = static function (): \Generator {
+        yield 'second' => 'new';
+        yield 'third' => null;
+        yield 'fourth' => false;
+        throw new RuntimeException('The value iterable continued after the configured limit.');
+    };
+
+    expect(fn (): iterable => $cache->getItems(['first', 'second', 'first']))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): iterable => $cache->getMultiple($keys()))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): bool => $cache->deleteMultiple($keys()))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): bool => $cache->setMultiple($values()))->toThrow(CacheInvalidArgumentException::class)
+        ->and($cache->has('first'))->toBeTrue()
+        ->and($cache->has('second'))->toBeFalse()
+        ->and($cache->setMultiple(['0' => false, 'second' => null]))->toBeTrue()
+        ->and($cache->get('0'))->toBeFalse()
+        ->and($cache->has('second'))->toBeTrue()
+        ->and(fn (): CacheOptions => new CacheOptions(maxBatchKeys: 0))->toThrow(CacheInvalidArgumentException::class);
+});
+
 test('get returns callable defaults without executing or caching them', function () use (&$featuresFixtureCache): void {
     $count = 0;
     $default = function () use (&$count): int {
