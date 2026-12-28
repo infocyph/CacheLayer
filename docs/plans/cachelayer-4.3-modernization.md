@@ -82,7 +82,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Facade metric collection can be disabled. Remaining diagnostics are open. |
 | P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | Pending |
 | P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | Pending |
-| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | Archive contents and isolated no-dev consumer verified locally. Release qualification pending. |
+| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | Archive contents and isolated no-dev consumer verified on the freshness candidate. Draft release notes are in the manual. Final candidate qualification remains open. |
 
 ## 4. PHPForge and resource optimization tracker
 
@@ -205,7 +205,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | ADP08 | P0 | PDO transaction and schema initialization audit | Pending |
 | ADP09 | P2 | PDO SQL Server native atomic qualification | Pending |
 | ADP10 | P0 | MongoDB acknowledgement and expiry audit | Pending |
-| ADP11 | P0 | ScyllaDB LWT consistency and native-driver qualification | Pending |
+| ADP11 | P0 | ScyllaDB LWT consistency and native-driver qualification | Local PHP 8.6 CQL and LWT smoke passed against v1.5.1 built from source. The new hosted lane validates the same driver source. |
 | ADP12 | P0 | APCu/shared-memory ownership and capacity audit | Pending |
 
 ### Cluster and Node Cache (P09)
@@ -381,7 +381,8 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
 | P06-03 | Bounded WeakMap reference cleanup and preservation on failed replacement (MEM03/07, OPT16) | MEM-07, DATA-06, PERF-07, COMPAT-02 | Collected-object pressure, live object identity, invalid replacement and interleaved reads | Full host commit gate passed. | `8334be9` |
 | P07-01 | Fence same-instance tier promotion across overlapping mutations (TIR02/03) | DATA-06, PERF, STRUCT, COMPAT-02 | Single/batch lower-tier reads, delete and tag invalidation, clear overtaking a save, reconciliation and matched reads | Full host commit gate passed. | `dff2458` |
-| P08-01 | Bound facade batch admissions and expiring Redis/Valkey pipelines (ADP02/03 and OPT13) | TYPE, DATA-02/03, MEM-01, PERF, COMPAT-02 | Bounded generators, no mutation on rejection, cluster group limits, native TTL writes, partial failures, matched default paths | 125 focused tests and strict Sphinx passed. Native sample evidence below. | Batch admission commit |
+| P08-01 | Bound facade batch admissions and expiring Redis/Valkey pipelines (ADP02/03 and OPT13) | TYPE, DATA-02/03, MEM-01, PERF, COMPAT-02 | Bounded generators, no mutation on rejection, cluster group limits, native TTL writes, partial failures, matched default paths | Full host commit gate, 125 focused tests, and strict Sphinx passed. Native sample evidence below. | `0eef57a` |
+| P08-02 | Qualify native ScyllaDB on PHP 8.6 from pinned upstream source (ADP11) | COMPAT-01, CONFIG-01/02, FLOW-02 | Build loadable module and exercise CQL, tags, clear, conditional writes, consume and TTL with a real service | Local PHP 8.6.0 build and native smoke passed. Hosted source-build lane added. | Native Scylla qualification batch |
 | P09-01 | Redis Stream read classification, recovery preservation and status (CLU06/07/10, OBS03/07, SEC12) | DATA-02/03, OBS-01, TYPE, COMPAT-02 | Native Redis error and empty replies, cursor and local state, lag transitions, redaction and Sphinx | Full host commit gate and strict Sphinx passed. | `201311b` |
 | P09-02 | Guard SQLite cursor advancement, initialization and recovery against a stale position (CLU08) | DATA-01/06, COMPAT-02, TYPE | Separate SQLite connections, deterministic replay barrier, existing recovery and outbox regressions | Full host commit gate passed. | `5a1930e` |
 | P09-03 | Repair replay ordering and add optional lag limits and coalescing (CLU01/02/04/05/09/10) | DATA-01/02/06, OBS-01, PERF, COMPAT-02 | Origin replay after local failure, origin marker collision, maximum origin length, group failure retry, pending lag and native retention recovery | Full host commit gate, strict Sphinx, and native Redis replay measurements passed. | `4f666f7` |
@@ -436,6 +437,6 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - CacheLayer 4.3 remains the proposed compatible target for DBLayer's `^4.2` range. Incompatible adapter, record, default or atomic contracts require a CacheLayer major-version decision, a migration plan and consumer compatibility evidence.
 - Reconcile source growth against the pinned baseline after each phase. Prefer an existing path or a narrower candidate when the same contract can be delivered with less code.
 - Strict key invalidation and lock-to-publication fencing may be impossible across independent backend domains. Scope guarantees to actual authority, reject unsupported strict operation, preserve documented eventual disposable-cache modes.
-- Scylla's latest driver release, [v1.5.1](https://github.com/he4rt/scylladb-php-driver/releases/tag/v1.5.1), has PHP 8.4 and 8.5 Ubuntu binaries and no PHP 8.6 binary. The native 8.6 CQL lane remains blocked. The MongoDB 2.6.0 `Find` implementation no longer calls `is_integer()`, but the existing PHP 8.6 lowest dependencies still require native qualification before the current exception can be removed.
+- Scylla [v1.5.1](https://github.com/he4rt/scylladb-php-driver/releases/tag/v1.5.1) has PHP 8.4 and 8.5 Ubuntu binaries. The pinned source preset built a PHP 8.6.0 extension and passed the real CQL and LWT smoke against ScyllaDB 2026.2. The new PHP 8.6 hosted lane compiles the same vendored driver source. The existing PHP 8.6 lowest MongoDB dependencies still require native qualification before the current exception can be removed.
 - Authenticated encryption, SQL Server atomics, adaptive refresh and other P2 candidates must earn scope, complexity and dependency-free implementation; preserve explicit disposition.
 - Continue with the source audit and consolidation. Release decisions require the remaining native, performance and exact-revision hosted evidence.

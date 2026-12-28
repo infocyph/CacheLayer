@@ -1,0 +1,46 @@
+============================
+CacheLayer 4.3 release notes
+============================
+
+CacheLayer 4.3 adds opt-in cache policies, extends local resolver fencing,
+and improves invalidation and worker safety. Existing PSR-6 and PSR-16 entry
+points continue to use their ordinary cache policies by default.
+
+Cache policies
+==============
+
+* :doc:`cache` describes ``rememberMultiple()`` and ``rememberFresh()``.
+  The latter supports separate fresh and hard TTLs, negative TTLs,
+  caller-selected stale fallback, and host-scheduled refresh.
+* ``CacheOptions`` can bound facade batches and deferred writes independently.
+  Standalone Redis and Valkey can also limit expiring commands per pipeline.
+* Process-local array storage can bound retained entries, encoded bytes,
+  and tag generations. Use a non-evicting store for atomic coordination.
+* ``rememberFenced()`` protects publication in a shared non-evicting array
+  adapter or a SQLite-only Node cache. A peer using the same SQLite file and
+  namespace can revoke the reservation by invalidating or replacing the key.
+
+Cluster and Node deployments
+============================
+
+* :doc:`cluster/index` documents lag-aware reads and the optional grouping of
+  adjacent invalidation events. Publish-first and transactional outbox events
+  can replay on the originating node.
+* SQLite cursor updates preserve progress recorded by an overlapping consumer.
+  Redis Stream read failures preserve the cursor and local cache.
+* Fenced publication on a receiving node takes effect when that node applies the
+  invalidation. Use SQLite-only Node mode when the reservation must share the
+  durable local storage authority.
+
+Upgrading from 4.2
+==================
+
+* Hosts that opt into the :doc:`runwire` integration should use Runwire 5.
+  The host still supplies the execution context and owns the worker lifecycle.
+* For a rolling integrity-key rotation, deploy readers that accept both keys
+  before switching writers. See :doc:`security` for configuration order.
+* Existing entries keep their persisted format. The new freshness policies
+  derive their deadlines from the stored expiration.
+* PHP 8.6 native CQL qualification builds the pinned upstream Scylla driver
+  from source. The built extension belongs in the host runtime, independent
+  of the Composer package.

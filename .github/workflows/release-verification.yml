@@ -233,10 +233,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PHP 8.6 awaits an upstream native driver binary.
-        php: [ "8.4", "8.5" ]
+        php: [ "8.4", "8.5", "8.6" ]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
@@ -254,6 +255,7 @@ jobs:
           done
           docker exec cachelayer-scylla cqlsh -e "CREATE KEYSPACE IF NOT EXISTS cachelayer WITH replication = {'class':'NetworkTopologyStrategy','datacenter1':1};"
       - name: Install matching Ubuntu Scylla PHP CQL driver
+        if: matrix.php != '8.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -266,6 +268,41 @@ jobs:
           tar -xzf .ci/scylla-driver/driver.tar.gz -C .ci/scylla-driver
           php -d "extension=$PWD/.ci/scylla-driver/cassandra.so" -r 'if (!class_exists("Cassandra")) { throw new RuntimeException("Cassandra extension did not load."); }'
       - name: Exercise CacheLayer against real CQL
+        if: matrix.php != '8.6'
         run: php -d error_reporting=E_ALL -d "extension=$PWD/.ci/scylla-driver/cassandra.so" tools/release/scylla-cql-smoke.php
+      - name: Check out the Scylla driver source for PHP 8.6
+        if: matrix.php == '8.6'
+        uses: actions/checkout@v7
+        with:
+          repository: he4rt/scylladb-php-driver
+          ref: d23a8c4bd545bd20e98157f18cb1ec1a998af721 # v1.5.1
+          path: .ci/scylla-source
+          persist-credentials: false
+      - name: Build the PHP 8.6 driver and exercise real CQL
+        if: matrix.php == '8.6'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network host \
+            --mount "type=bind,source=$PWD/.ci/scylla-source,target=/driver,readonly" \
+            --mount "type=bind,source=$PWD/src,target=/repo/src,readonly" \
+            --mount "type=bind,source=$PWD/tools,target=/repo/tools,readonly" \
+            --mount "type=bind,source=$PWD/vendor,target=/repo/vendor,readonly" \
+            php:8.6.0-cli bash -euc '
+              apt-get update -q
+              apt-get install -y --no-install-recommends cmake ninja-build git pkg-config \
+                libuv1-dev libgmp-dev libssl-dev zlib1g-dev libssh2-1-dev libpcre2-dev ca-certificates curl unzip
+              mkdir /tmp/scylla-source
+              cp -a /driver/. /tmp/scylla-source/
+              cd /tmp/scylla-source
+              cmake --preset ReleasePHP8.6NTS -B /tmp/extension \
+                -DCUSTOM_PHP_CONFIG=/usr/local/bin/php-config -DPHP_SCYLLADB_DRIVER_VERSION=1.5.1 \
+                -DENABLE_LTO=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+              cmake --build /tmp/extension --parallel 4
+              module=$(find /tmp/extension -name cassandra.so -type f -print -quit)
+              test -n "$module"
+              php -d "extension=$module" --ri cassandra
+              php -d "extension=$module" -d error_reporting=E_ALL /repo/tools/release/scylla-cql-smoke.php
+            '
       - if: always()
         run: docker rm -f cachelayer-scylla >/dev/null 2>&1 || true
