@@ -15,6 +15,7 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Closure;
+use Fiber;
 use InvalidArgumentException;
 use Redis;
 use RuntimeException;
@@ -23,8 +24,10 @@ use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Support\RedisValueGuard;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Infocyph\CacheLayer\Tests\Support\AtomicCounterProcessProbe;
 
 /* ── skip whole file when Redis unavailable ───────────────────────── */
@@ -677,4 +680,56 @@ test('Redis counter deletion preserves missing-key success', function () use (&$
     expect($counters->delete('counter'))->toBeTrue()
         ->and($counters->get('counter'))->toBeNull()
         ->and($counters->delete('counter'))->toBeTrue();
+});
+
+test('strict signed Redis state distinguishes rejected records from absence without consuming them', function () use (&$redisFixtureRedisClient): void {
+    $plain = Cache::redis('secure-state', client: $redisFixtureRedisClient);
+    $strict = Cache::redis('secure-state', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        failOpen: false,
+    ));
+    $atomic = $strict->atomic() ?? throw new RuntimeException('Expected Redis atomic capability.');
+
+    expect($plain->set('unsigned', 'legacy'))->toBeTrue()
+        ->and($strict->get('absent', 'missing'))->toBe('missing')
+        ->and($strict->getMultiple(['absent'], 'missing'))->toBe(['absent' => 'missing'])
+        ->and(fn(): mixed => $strict->get('unsigned'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['absent', 'unsigned']))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $atomic->getAndDelete('unsigned'))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('unsigned', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->compareAndSet('unsigned', 'legacy', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and($plain->get('unsigned'))->toBe('legacy');
+
+    $redisFixtureRedisClient->lPush('secure-state:d:other-type', 'fixture');
+    expect(fn(): mixed => $strict->get('other-type'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['absent', 'other-type']))->toThrow(CacheBackendException::class)
+        ->and($strict->set('signed-null', null))->toBeTrue()
+        ->and($atomic->getAndDelete('signed-null', 'missing'))->toBeNull()
+        ->and($atomic->getAndDelete('absent', 'missing'))->toBe('missing');
+});
+
+test('strict signed Redis consumption respects replacements and tag changes during decoding', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('secure-race', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        allowObjects: true,
+        failOpen: false,
+    ));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Redis atomic capability.');
+    $value = [new PausingArrayCacheValue(pauseOnRead: true)];
+    expect($cache->set('replacement', $value))->toBeTrue()
+        ->and($cache->setTagged('tagged', $value, ['group']))->toBeTrue();
+
+    $consume = new Fiber(fn(): mixed => $atomic->getAndDelete('replacement', 'missing'));
+    $consume->start();
+    expect($consume->isSuspended())->toBeTrue()
+        ->and($cache->set('replacement', 'latest'))->toBeTrue()
+        ->and(fn(): mixed => $consume->resume())->toThrow(CacheBackendException::class)
+        ->and($cache->get('replacement'))->toBe('latest');
+
+    $tagged = new Fiber(fn(): mixed => $atomic->getAndDelete('tagged', 'missing'));
+    $tagged->start();
+    expect($tagged->isSuspended())->toBeTrue()
+        ->and($cache->invalidateTag('group'))->toBeTrue();
+    $tagged->resume();
+    expect($tagged->getReturn())->toBe('missing');
 });

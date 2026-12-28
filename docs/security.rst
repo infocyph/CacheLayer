@@ -188,6 +188,14 @@ or an eventually consistent cache for monotonic authentication state. The
 capability API exposes CacheLayer's effective local policy; deployment topology
 such as replica routing remains the application's responsibility.
 
+Standalone Redis and Valkey caches configured with both payload integrity and
+``failOpen: false`` report a rejected stored record as a backend error. A genuine
+miss or a valid expired entry still uses ordinary miss semantics. Conditional
+claims do not replace a rejected record, and atomic consumption verifies the
+record before deleting it. If another writer changes the record during
+consumption, the operation reports a backend error and preserves the replacement.
+An explicit overwrite or delete can remove a rejected record during recovery.
+
 Backend-Specific Notes
 ----------------------
 

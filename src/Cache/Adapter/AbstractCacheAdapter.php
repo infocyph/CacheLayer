@@ -254,6 +254,15 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
             : null;
     }
 
+    /** @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException */
+    protected function decodeRequiredRecord(string $blob, ?string $key = null): ?CacheRecord
+    {
+        $record = $this->payloadCodec()->decode($blob, $this->storageIdentity, $key)
+            ?? throw new \Infocyph\CacheLayer\Exceptions\CacheBackendException('The stored cache record was rejected.');
+
+        return CachePayloadCodec::isExpired($record->expiresAt) ? null : $record;
+    }
+
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */

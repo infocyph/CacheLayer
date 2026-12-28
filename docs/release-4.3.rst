@@ -45,6 +45,9 @@ Upgrading from 4.2
   before switching writers. See :doc:`security` for configuration order.
 * Redis and Valkey DSNs now reject query options, fragments, and credentials
   without a password. Inject a configured client for TLS and socket options.
+* Strict signed Redis and Valkey caches now report invalid stored records as
+  backend failures. During migration from unsigned storage, use a new
+  namespace or clear the old records before enabling the strict signed profile.
 * Native MongoDB cache collections require an acknowledged write concern.
 * Existing entries keep their persisted format. The new freshness policies
   derive their deadlines from the stored expiration.
