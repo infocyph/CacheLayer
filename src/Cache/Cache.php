@@ -914,6 +914,32 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
+     * Share a bounded read memo within one host-owned request or job.
+     * @template T
+     * @param callable(self): T $request
+     * @return T
+     * @throws CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \LogicException
+     */
+    public function withRequestMemo(callable $request, int $maxEntries = 128, int $maxRetainedBytes = 1_048_576): mixed
+    {
+        $memo = new Adapter\ArrayCacheAdapter('request-memo', $maxEntries, $maxRetainedBytes);
+        $adapter = new Adapter\TieredCacheAdapter(
+            [$memo, $this->adapter],
+            writeToL1: false,
+            metrics: $this->metrics ?? new InMemoryCacheMetricsCollector(),
+        );
+        $scoped = new self($adapter, $this->lockProvider, $this->metrics, $this->options, $this->namespace);
+
+        try {
+            return $request($scoped);
+        } finally {
+            $adapter->releaseRequestMemo();
+        }
+    }
+
+    /**
      * @param callable(): bool $operation
      * @throws CacheBackendException
      */

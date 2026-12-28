@@ -89,6 +89,66 @@ test('tiered reads can disable promotion without changing writes', function (): 
         ->and($upper->hasItem('write'))->toBeTrue();
 });
 
+test('request memo scopes isolate lookups and invalidate local values on scoped mutations', function (): void {
+    $cache = Cache::memory('request-memo-test');
+    expect($cache->set('entry', 'first'))->toBeTrue();
+
+    $retired = $cache->withRequestMemo(function (Cache $request) use ($cache): Cache {
+        expect($request->get('entry'))->toBe('first')
+            ->and($cache->set('entry', 'another request'))->toBeTrue()
+            ->and($request->get('entry'))->toBe('first')
+            ->and($cache->withRequestMemo(static fn(Cache $peer): mixed => $peer->get('entry')))->toBe('another request')
+            ->and($request->set('entry', 'local write'))->toBeTrue()
+            ->and($request->get('entry'))->toBe('local write')
+            ->and($request->delete('entry'))->toBeTrue()
+            ->and($request->get('entry', 'missing'))->toBe('missing');
+
+        expect($request->setTagged('tagged', null, ['group']))->toBeTrue()
+            ->and($request->getMultiple(['tagged'], 'missing'))->toBe(['tagged' => null])
+            ->and($request->invalidateTag('group'))->toBeTrue()
+            ->and($request->get('tagged', 'missing'))->toBe('missing')
+            ->and($request->set('entry', 'scoped'))->toBeTrue()
+            ->and($request->get('entry'))->toBe('scoped');
+
+        return $request;
+    });
+
+    expect($cache->set('entry', 'after scope'))->toBeTrue()
+        ->and($retired->get('entry'))->toBe('after scope')
+        ->and($retired->set('entry', 'through retired scope'))->toBeTrue()
+        ->and($cache->get('entry'))->toBe('through retired scope');
+});
+
+test('request memo teardown retires a suspended promotion after an exception', function (): void {
+    $cache = Cache::memory('request-memo-fiber', new CacheOptions(allowObjects: true));
+    expect($cache->set('entry', new PausingArrayCacheValue(pauseOnRead: true, pauseOnWriteAfterRead: true)))->toBeTrue();
+
+    $escaped = null;
+    $reader = null;
+    expect(function () use ($cache, &$escaped, &$reader): void {
+        $cache->withRequestMemo(function (Cache $request) use (&$escaped, &$reader): never {
+            $escaped = $request;
+            $reader = new Fiber(static fn(): mixed => $request->get('entry'));
+            $reader->start();
+            expect($reader->isSuspended())->toBeTrue();
+            $reader->resume();
+            expect($reader->isSuspended())->toBeTrue();
+
+            throw new \RuntimeException('request failed');
+        });
+    })->toThrow(\RuntimeException::class, 'request failed');
+    if (!$escaped instanceof Cache || !$reader instanceof Fiber) {
+        throw new \RuntimeException('Expected a suspended scope fixture.');
+    }
+
+    expect($cache->set('entry', 'current'))->toBeTrue();
+    $reader->resume();
+    expect($reader->isTerminated())->toBeTrue()
+        ->and($escaped->get('entry'))->toBe('current')
+        ->and($cache->set('entry', 'next'))->toBeTrue()
+        ->and($escaped->get('entry'))->toBe('next');
+});
+
 test('authority-only peers ignore independent upper entries across mutation and recovery', function (): void {
     $upper = new ArrayCacheAdapter('tier-peer-upper');
     $otherUpper = new ArrayCacheAdapter('tier-peer-other-upper');

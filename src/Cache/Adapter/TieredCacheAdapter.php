@@ -17,9 +17,6 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 {
     use DelegatesAtomicOperations;
 
-    /** @var non-empty-list<InternalCachePoolInterface> */
-    private readonly array $pools;
-
     /** @var array<int, int> */
     private readonly array $upperTierTtlSeconds;
 
@@ -28,6 +25,11 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     private bool $l1Readable = true;
 
     private int $mutationVersion = 0;
+
+    /** @var non-empty-list<InternalCachePoolInterface> */
+    private array $pools;
+
+    private bool $requestMemoReleased = false;
 
     private ?CacheMetricsCollectorInterface $tierMetrics = null;
 
@@ -232,6 +234,14 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         return $ordered;
     }
 
+    /** @internal Release the private first tier created by Cache::withRequestMemo(). */
+    public function releaseRequestMemo(): void
+    {
+        $this->pools[0] = new NullCacheAdapter();
+        $this->requestMemoReleased = true;
+        ++$this->mutationVersion;
+    }
+
     /** @param list<string> $tags */
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
@@ -291,7 +301,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 
     private function canReadUpperTiers(): bool
     {
-        return $this->l1Readable && $this->activeMutations === 0;
+        return $this->l1Readable && !$this->requestMemoReleased && $this->activeMutations === 0;
     }
 
     /**

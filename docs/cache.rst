@@ -433,3 +433,25 @@ A batch is read once per tier for only the keys still missing, and lower-tier
 hits are promoted upward in a batch. Writes and deletes are one batch per tier.
 With ``authoritativeOnly: true``, reads and mutations bypass upper tiers and
 use the final pool exclusively.
+
+Request-scoped read memoization
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a fresh memo for a request or job while sharing the configured backend.
+
+.. code-block:: php
+
+   $result = $cache->withRequestMemo(function (Cache $requestCache): array {
+       return [
+           $requestCache->get('settings'),
+           $requestCache->get('settings'),
+       ];
+   });
+
+Each callback receives a tiered facade with a bounded Array first tier, with
+defaults of 128 entries and 1 MiB of encoded payloads. Writes go to the shared
+backend and scoped mutations invalidate memoized values. Pass the scoped facade
+to code that mutates cache state for the same request. Writes through other
+facades may become visible after the scope ends. The memo is released when the
+callback returns or throws. A retained facade then reads the shared backend
+directly. The host controls the lifetime of the request and its asynchronous work.
