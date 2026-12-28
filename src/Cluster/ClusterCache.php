@@ -58,6 +58,8 @@ final class ClusterCache
             $cluster->cluster,
             $cluster->nodeId,
             $status,
+            replayOriginEvents: !$cluster->invalidateLocallyFirst,
+            coalesceInvalidations: $cluster->coalesceInvalidations,
         );
 
         return new ClusterRuntime(
@@ -72,6 +74,7 @@ final class ClusterCache
             $cluster->cluster,
             $cluster->nodeId,
             $node->namespace,
+            $cluster->maxInvalidationLagSeconds,
         );
     }
 }

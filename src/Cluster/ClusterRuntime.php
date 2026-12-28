@@ -10,6 +10,7 @@ use Infocyph\CacheLayer\Cluster\Consumer\InvalidationHandler;
 use Infocyph\CacheLayer\Cluster\Coordinator\ClusterCoordinator;
 use Infocyph\CacheLayer\Cluster\Cursor\CursorStoreInterface;
 use Infocyph\CacheLayer\Cluster\Cursor\SqliteCursorStore;
+use Infocyph\CacheLayer\Cluster\Event\InvalidationEvent;
 use Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException;
 use Infocyph\CacheLayer\Cluster\Health\ClusterStatus;
 use Infocyph\CacheLayer\Cluster\Health\ClusterStatusTracker;
@@ -35,11 +36,45 @@ final readonly class ClusterRuntime
         private string $cluster,
         private string $nodeId,
         private string $namespace,
+        private ?int $maxInvalidationLagSeconds = null,
     ) {}
 
     public function cache(): Cache
     {
         return $this->cache;
+    }
+
+    public function cacheForRead(): ?Cache
+    {
+        if ($this->maxInvalidationLagSeconds === null) {
+            return $this->cache;
+        }
+
+        try {
+            if ($this->status->hasConsumeFailure() || $this->cursorStore->requiresRecovery()) {
+                return null;
+            }
+            $cursor = $this->cursorStore->current();
+            $oldest = $this->transport->oldestAvailableId($this->cluster);
+            $newest = $this->transport->newestAvailableId($this->cluster);
+            if ($cursor === null && $oldest === null && $newest === null) {
+                return $this->cache;
+            }
+            if ($oldest === null || $newest === null || !$this->cursorInRetainedHistory($cursor, $oldest, $newest)) {
+                return null;
+            }
+
+            if ($cursor === $newest) {
+                return $this->cache;
+            }
+
+            // The retained history is ahead of the cursor, so an empty batch is inconclusive.
+            $age = $this->oldestPendingAge($cursor, $oldest, 1);
+
+            return $age !== null && $age <= $this->maxInvalidationLagSeconds ? $this->cache : null;
+        } catch (ClusterCacheException) {
+            return null;
+        }
     }
 
     /**
@@ -211,6 +246,19 @@ final readonly class ClusterRuntime
         );
     }
 
+    private function cursorInRetainedHistory(?string $cursor, string $oldest, string $newest): bool
+    {
+        return !$this->transport->isCursorBefore($newest, $oldest)
+            && ($cursor === null || (!$this->transport->isCursorBefore($cursor, $oldest)
+                && !$this->transport->isCursorBefore($newest, $cursor)));
+    }
+
+    private function isPendingEvent(InvalidationEvent $event, ?string $cursor): bool
+    {
+        return $event->cluster === $this->cluster && $event->id !== null
+            && ($cursor === null || $this->transport->isCursorBefore($cursor, $event->id));
+    }
+
     private function oldestPendingAge(?string $cursor, ?string $oldest, ?int $pending): ?int
     {
         if ($pending === 0) {
@@ -222,6 +270,9 @@ final readonly class ClusterRuntime
 
         try {
             $event = $this->transport->consumeAfter($this->cluster, $cursor, 1)->events[0] ?? null;
+            if ($event !== null && !$this->isPendingEvent($event, $cursor)) {
+                return null;
+            }
         } catch (ClusterCacheException) {
             return null;
         }

@@ -11,21 +11,25 @@ use Infocyph\CacheLayer\Cluster\Transport\InvalidationTransportInterface;
 
 final readonly class ClusterCoordinator
 {
+    private string $eventOrigin;
+
     public function __construct(
         private Cache $cache,
         private string $cluster,
         private string $namespace,
-        private string $nodeId,
+        string $nodeId,
         private InvalidationTransportInterface $transport,
         private bool $invalidateLocallyFirst = true,
-    ) {}
+    ) {
+        $this->eventOrigin = $invalidateLocallyFirst ? $nodeId : InvalidationEvent::replayableOrigin($nodeId);
+    }
 
     /**
      * @throws ClusterCacheException
      */
     public function clearNamespace(): void
     {
-        $event = InvalidationEvent::namespace($this->cluster, $this->namespace, $this->nodeId);
+        $event = InvalidationEvent::namespace($this->cluster, $this->namespace, $this->eventOrigin);
         $this->coordinate($event, fn(): bool => $this->cache->clear());
     }
 
@@ -34,7 +38,7 @@ final readonly class ClusterCoordinator
      */
     public function invalidateKey(string $key): void
     {
-        $event = InvalidationEvent::key($this->cluster, $this->namespace, $key, $this->nodeId);
+        $event = InvalidationEvent::key($this->cluster, $this->namespace, $key, $this->eventOrigin);
         $this->coordinate($event, fn(): bool => $this->cache->delete($key));
     }
 
@@ -43,7 +47,7 @@ final readonly class ClusterCoordinator
      */
     public function invalidateTag(string $tag): void
     {
-        $event = InvalidationEvent::tag($this->cluster, $this->namespace, $tag, $this->nodeId);
+        $event = InvalidationEvent::tag($this->cluster, $this->namespace, $tag, $this->eventOrigin);
         $this->coordinate($event, fn(): bool => $this->cache->invalidateTag($tag));
     }
 

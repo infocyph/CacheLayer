@@ -18,6 +18,11 @@ final class ClusterStatusTracker
 
     private ?int $lastRecoveryAt = null;
 
+    public function hasConsumeFailure(): bool
+    {
+        return $this->lastConsumeError !== null;
+    }
+
     public function recordConsume(int $count, bool $recovered): void
     {
         $this->lastConsumedAt = time();

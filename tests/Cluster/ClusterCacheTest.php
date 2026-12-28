@@ -134,6 +134,47 @@ test('consumed invalidation revokes a resolver already running on the receiving 
     expect($resolver->getReturn())->toBe('older')->and($cache->has('product.44'))->toBeFalse();
 });
 
+test('cluster cache reads bypass lag, retention gaps and unknown health until the consumer catches up', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $transport = $clusterFixture->transport;
+    $runtime = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', maxInvalidationLagSeconds: 5),
+        $transport,
+    );
+    $cache = $runtime->cache();
+    expect($runtime->cacheForRead())->toBe($cache);
+    $cache->set('cached', 'stale');
+    $transport->publish(new InvalidationEvent(null, 'test-cluster', 'application', InvalidationEventType::Key, 'cached', 'writer', time() - 30));
+
+    expect($runtime->cacheForRead())->toBeNull()
+        ->and($clusterFixture->nodeB->cacheForRead())->toBe($clusterFixture->nodeB->cache())
+        ->and($cache->get('cached'))->toBe('stale')
+        ->and($runtime->consume())->toBe(1)
+        ->and($runtime->cacheForRead())->toBe($cache)
+        ->and($cache->has('cached'))->toBeFalse();
+
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'fresh-event', 'writer'));
+    expect($runtime->cacheForRead())->toBe($cache);
+    $transport->beforeRead = static function (): void {
+        throw new \Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException('Simulated transport outage.');
+    };
+    expect($runtime->cacheForRead())->toBeNull();
+    $transport->beforeRead = null;
+    $transport->discardBefore('test-cluster', 2);
+
+    expect($runtime->cacheForRead())->toBeNull()
+        ->and($runtime->recoverIfRequired())->toBeTrue()
+        ->and($runtime->cacheForRead())->toBe($cache);
+});
+
+test('cluster read lag budgets must be nonnegative', function (): void {
+    expect(fn (): ClusterCacheConfig => new ClusterCacheConfig('test-cluster', 'node-a', 'memory-primary', maxInvalidationLagSeconds: -1))
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterConfigurationException::class);
+});
+
 test('recovery clears a local node when its cursor predates retained events', function () use (&$clusterFixture): void {
     if ($clusterFixture === null) {
         throw new \RuntimeException('Integration fixture setup did not run.');
@@ -609,6 +650,112 @@ test('transactional outbox events replay on their origin node after a post-commi
 
     expect($runtime->consume())->toBe(1)
         ->and($runtime->cache()->get('product.42'))->toBeNull();
+});
+
+test('a publish-first invalidation replays on its origin after local invalidation fails', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $runtime = $clusterFixture->nodeA;
+    $runtime->cache()->set('publish-first', 'stale', 300);
+    $coordinator = new \Infocyph\CacheLayer\Cluster\Coordinator\ClusterCoordinator(
+        new Cache(new RejectingClusterCacheAdapter()),
+        'test-cluster',
+        'application',
+        'node-a',
+        $clusterFixture->transport,
+        invalidateLocallyFirst: false,
+    );
+
+    expect(fn () => $coordinator->invalidateKey('publish-first'))->toThrow(ClusterCacheException::class)
+        ->and($runtime->cache()->get('publish-first'))->toBe('stale')
+        ->and($runtime->consume())->toBe(1)
+        ->and($runtime->cache()->has('publish-first'))->toBeFalse();
+});
+
+test('outbox origins remain replayable at full node ID length and when an origin marker matches a node ID', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $connection = new PDO('sqlite:' . $clusterFixture->clusterDirectory . '/outbox-origins.sqlite');
+    $transport = new PdoInvalidationTransport($connection, allowSqliteForTesting: true);
+    $observer = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-a.outbox', 'origin-test'),
+        $transport,
+    );
+    foreach (['node-a', str_repeat('n', 255)] as $sourceId) {
+        $source = ClusterCache::create(
+            $clusterFixture->nodeConfigA,
+            new ClusterCacheConfig('test-cluster', $sourceId, 'origin-test'),
+            $transport,
+        );
+        $observer->cache()->set('outbox-record', 'stale', 300);
+        $connection->beginTransaction();
+        $source->outbox($connection)->invalidateKey('outbox-record');
+        $connection->commit();
+        expect($observer->consume())->toBe(1)->and($observer->cache()->has('outbox-record'))->toBeFalse();
+    }
+});
+
+test('coalesced cluster runs apply distinct ids once and advance through ignored events', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $transport = $clusterFixture->transport;
+    $runtime = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $transport,
+    );
+    $runtime->cache()->setTagged('tagged', 'stale', ['one'], 300);
+    $runtime->cache()->set('numeric', 'keep', 300);
+    $runtime->cache()->set('0', 'stale', 300);
+    $pdo = \Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection::create($clusterFixture->nodeConfigB);
+    $pdo->exec('CREATE TABLE tag_updates(n INT NOT NULL)');
+    $pdo->exec("CREATE TRIGGER count_tag_updates AFTER UPDATE ON cachelayer_node_entries WHEN OLD.cache_key = 'm:tag:one' BEGIN INSERT INTO tag_updates VALUES (1); END");
+
+    $transport->publish(InvalidationEvent::tag('test-cluster', 'application', 'one', 'writer'));
+    $transport->publish(InvalidationEvent::tag('test-cluster', 'application', 'one', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', '0', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'other-scope', 'numeric', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'numeric', 'node-b'));
+
+    expect($runtime->consume())->toBe(5)
+        ->and($runtime->status()->cursor)->toBe('5')
+        ->and($runtime->cache()->has('tagged'))->toBeFalse()
+        ->and($runtime->cache()->has('0'))->toBeFalse()
+        ->and($runtime->cache()->get('numeric'))->toBe('keep')
+        ->and(\Infocyph\CacheLayer\Tests\Support\CacheFixture::countRows($pdo, 'SELECT COUNT(*) FROM tag_updates'))->toBe(1);
+});
+
+test('a failed coalesced delete retains the preceding cursor boundary and can replay the whole group', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $transport = $clusterFixture->transport;
+    $runtime = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $transport,
+    );
+    $runtime->cache()->setMultiple(['first' => 'first', 'fixed' => 'fixed']);
+    $pdo = \Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection::create($clusterFixture->nodeConfigB);
+    $pdo->exec("CREATE TRIGGER refuse_group BEFORE DELETE ON cachelayer_node_entries WHEN OLD.cache_key = 'd:fixed' BEGIN SELECT RAISE(ABORT, 'fixture refuses delete'); END");
+    $transport->publish(InvalidationEvent::tag('test-cluster', 'application', 'preceding', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'first', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'fixed', 'writer'));
+
+    expect(fn (): int => $runtime->consume())->toThrow(ClusterCacheException::class)
+        ->and($runtime->status()->cursor)->toBe('1')
+        ->and($runtime->cache()->get('first'))->toBe('first')
+        ->and($runtime->cache()->get('fixed'))->toBe('fixed');
+    $pdo->exec('DROP TRIGGER refuse_group');
+
+    expect($runtime->consume())->toBe(2)
+        ->and($runtime->status()->cursor)->toBe('3')
+        ->and($runtime->cache()->has('first'))->toBeFalse()
+        ->and($runtime->cache()->has('fixed'))->toBeFalse();
 });
 
 test('consumer keeps its cursor when local invalidation returns false', function () use (&$clusterFixture): void {

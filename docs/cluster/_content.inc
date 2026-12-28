@@ -105,8 +105,19 @@ Cluster identity, nodes, and namespaces
 ``invalidateLocallyFirst``
    Defaults to ``true``. With the default, the initiating node clears its local
    cache first and then publishes the event. With ``false``, it publishes first
-   and clears locally afterward. This selects failure order; it does not make a
-   two-system operation atomic. See :ref:`cluster-failure-order`.
+   and clears locally afterward. The consumer also replays the published event
+   on the origin node. See :ref:`cluster-failure-order`.
+
+``maxInvalidationLagSeconds``
+   Optional maximum age of the oldest pending event. Call ``cacheForRead()``
+   to use this policy. It returns ``null`` when the budget is exceeded, the
+   retained history has a gap, or the runtime cannot confirm its state.
+
+``coalesceInvalidations``
+   Defaults to ``false``. Enable it to apply adjacent invalidations of the
+   same type and namespace as a group. Key and tag groups hold up to 200
+   identifiers. The cursor advances after the group succeeds. ``consume()``
+   still reports the number of events read from the transport.
 
 The Node Cache ``namespace`` is distinct from the cluster name. A namespace is
 stored in every event and remote nodes only apply events for their matching
@@ -230,6 +241,7 @@ The returned runtime exposes this small coordination API:
 Method                           Meaning
 ===============================  =====================================================
 ``cache(): Cache``               The normal local Node Cache facade.
+``cacheForRead(): ?Cache``       Return the local facade when the read policy permits it.
 ``invalidateKey(string $key)``   Invalidate one key locally and publish an event.
 ``invalidateTag(string $tag)``   Invalidate one tag locally and publish an event.
 ``clearNamespace()``             Clear the local namespace and publish an event.
@@ -243,6 +255,18 @@ The critical boundary is ``$runtime->cache()``: all ordinary ``get()``,
 ``set()``, ``remember()``, ``delete()``, and ``clear()`` calls are **local
 only**. Use the runtime's three invalidation methods when an operation must be
 distributed.
+
+To bypass the local cache while a configured lag budget is exceeded, check
+the policy immediately before use. The probe reads the retained history
+boundaries and at most one pending event. It reflects the observed lag,
+which can change as writers publish and consumers advance.
+
+.. code-block:: php
+
+   $local = $runtime->cacheForRead();
+   $product = $local === null
+       ? $loadProduct()
+       : $local->remember('product.42', $loadProduct, ttl: 60);
 
 Adding the third, fourth, or Nth node
 -------------------------------------
@@ -703,8 +727,8 @@ With the default ``true``:
 With ``false``:
 
 1. Remote propagation is recorded before the initiating local clear.
-2. If local invalidation fails, the originating node may remain stale while
-   remote nodes later become fresh.
+2. If the initiating local invalidation fails, the origin's consumer applies
+   the durable event when it catches up.
 
 Neither sequence is atomic across the source database and the event transport.
 For important database writes, use the PDO transactional-outbox helper with
@@ -833,9 +857,8 @@ Troubleshooting
    supported outage unless frequent full local-cache recovery is acceptable.
 
 ``The origin node appears stale after a transactional outbox write``
-   The consumer intentionally skips its own event. Ensure the application
-   explicitly deletes or invalidates the origin node after the transaction
-   commits, as shown above.
+   Apply the local invalidation immediately after commit to avoid waiting for
+   replay. The origin's consumer also applies retained outbox events.
 
 ``Can multiple clusters share one transport?``
    Yes. Use distinct ``cluster`` names. Events and cursors are partitioned by

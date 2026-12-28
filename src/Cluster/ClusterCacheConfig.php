@@ -18,6 +18,8 @@ final readonly class ClusterCacheConfig
         public string $transportIdentity,
         public int $consumerBatchSize = 1_000,
         public bool $invalidateLocallyFirst = true,
+        public ?int $maxInvalidationLagSeconds = null,
+        public bool $coalesceInvalidations = false,
     ) {
         ClusterInput::cluster($cluster);
         ClusterInput::nodeId($nodeId);
@@ -25,6 +27,9 @@ final readonly class ClusterCacheConfig
 
         if ($consumerBatchSize < 1) {
             throw new ClusterConfigurationException('The consumer batch size must be greater than zero.');
+        }
+        if ($maxInvalidationLagSeconds !== null && $maxInvalidationLagSeconds < 0) {
+            throw new ClusterConfigurationException('The maximum invalidation lag must be zero or greater.');
         }
     }
 }

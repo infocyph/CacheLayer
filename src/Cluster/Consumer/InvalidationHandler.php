@@ -35,6 +35,26 @@ final readonly class InvalidationHandler
         }
     }
 
+    /**
+     * @internal Apply one contiguous group of the same namespace and invalidation type.
+     * @param list<string> $identifiers
+     * @throws ClusterCacheException
+     */
+    public function handleGroup(InvalidationEvent $event, array $identifiers): void
+    {
+        if ($event->namespace !== $this->namespace) {
+            return;
+        }
+        $handled = match ($event->type) {
+            InvalidationEventType::Key => $this->cache->deleteMultiple(array_unique($identifiers)),
+            InvalidationEventType::NamespaceClear => $this->cache->clear(),
+            InvalidationEventType::Tag => $this->cache->invalidateTags($identifiers),
+        };
+        if (!$handled) {
+            throw new ClusterCacheException('Unable to apply cluster invalidation to the local cache.');
+        }
+    }
+
     private function invalidateKey(InvalidationEvent $event): bool
     {
         return $event->identifier !== null && $this->cache->delete($event->identifier);
