@@ -708,58 +708,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $tags = CacheInput::tags($tags);
         $ttl = CacheInput::ttl($ttl);
 
-        $item = $this->getItem($key);
-        if ($item->isHit()) {
-            $this->metric('remember_hit');
-
-            return $item->get();
-        }
-        $this->metric('remember_miss');
-
-        $lock = $this->backend(
-            fn() => $this->lockProvider->acquire(
-                $this->stampedeLockKey($key),
-                $this->options->rememberLockWaitSeconds,
-                $this->options->rememberLockLeaseSeconds,
-            ),
-            null,
-        );
-        $this->metric($lock === null ? 'lock_timeout' : 'lock_acquired');
-
-        try {
-            $item = $this->getItem($key);
-            if ($item->isHit()) {
-                $this->metric('remember_hit');
-
-                return $item->get();
-            }
-
-            $generations = $this->captureTagGenerations($tags);
-            if ($lock === null) {
-                $this->metric('remember_unlocked_compute');
-            }
-            $value = $resolver();
-            if ($lock !== null && !$this->backend(
-                fn(): bool => $this->lockProvider->refresh($lock, $this->options->rememberLockLeaseSeconds),
-                false,
-            )) {
-                $this->metric('lock_refresh_failure');
-                $this->metric('remember_discarded_after_lock_loss');
-
-                return $value;
-            }
-            $this->storeRemembered($key, $value, $ttl, $generations, $tags !== []);
-
-            return $value;
-        } finally {
-            if ($lock !== null) {
-                $this->backend(function () use ($lock): bool {
-                    $this->lockProvider->release($lock);
-
-                    return true;
-                }, false);
-            }
-        }
+        return $this->rememberItem($key, $this->getItem($key), $resolver, $ttl, $tags);
     }
 
     /**
@@ -806,6 +755,32 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         } finally {
             $this->adapter->releaseFenced($key, $reservation);
         }
+    }
+
+    /**
+     * @param array<array-key, string> $keys
+     * @param callable(string): mixed $resolver
+     * @param array<mixed> $tags
+     * @return iterable<string, mixed>
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws CacheBackendException
+     */
+    public function rememberMultiple(array $keys, callable $resolver, mixed $ttl = null, array $tags = []): iterable
+    {
+        CacheInput::limitKeys($keys, 1_000);
+        $ttl = CacheInput::ttl($ttl);
+        $tags = CacheInput::tags($tags);
+
+        return CacheBatchResults::remember(
+            $this->getItems($keys),
+            fn(string $key, CacheItemInterface $item): mixed => $this->rememberItem(
+                $key,
+                $item,
+                static fn(): mixed => $resolver($key),
+                $ttl,
+                $tags,
+            ),
+        );
     }
 
     /**
@@ -1080,6 +1055,73 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         }
 
         return $readable;
+    }
+
+    /**
+     * @param callable(): mixed $resolver
+     * @param list<string> $tags
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws CacheBackendException
+     * @throws \Psr\SimpleCache\InvalidArgumentException
+     */
+    private function rememberItem(
+        string $key,
+        CacheItemInterface $item,
+        callable $resolver,
+        ?int $ttl,
+        array $tags,
+    ): mixed {
+        if ($item->isHit()) {
+            $this->metric('remember_hit');
+
+            return $item->get();
+        }
+        $this->metric('remember_miss');
+
+        $lock = $this->backend(
+            fn() => $this->lockProvider->acquire(
+                $this->stampedeLockKey($key),
+                $this->options->rememberLockWaitSeconds,
+                $this->options->rememberLockLeaseSeconds,
+            ),
+            null,
+        );
+        $this->metric($lock === null ? 'lock_timeout' : 'lock_acquired');
+
+        try {
+            $item = $this->getItem($key);
+            if ($item->isHit()) {
+                $this->metric('remember_hit');
+
+                return $item->get();
+            }
+
+            $generations = $this->captureTagGenerations($tags);
+            if ($lock === null) {
+                $this->metric('remember_unlocked_compute');
+            }
+            $value = $resolver();
+            if ($lock !== null && !$this->backend(
+                fn(): bool => $this->lockProvider->refresh($lock, $this->options->rememberLockLeaseSeconds),
+                false,
+            )) {
+                $this->metric('lock_refresh_failure');
+                $this->metric('remember_discarded_after_lock_loss');
+
+                return $value;
+            }
+            $this->storeRemembered($key, $value, $ttl, $generations, $tags !== []);
+
+            return $value;
+        } finally {
+            if ($lock !== null) {
+                $this->backend(function () use ($lock): bool {
+                    $this->lockProvider->release($lock);
+
+                    return true;
+                }, false);
+            }
+        }
     }
 
     /**

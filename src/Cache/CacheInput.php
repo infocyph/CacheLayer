@@ -66,6 +66,17 @@ final class CacheInput
     }
 
     /**
+     * @param array<array-key, mixed> $keys
+     * @throws CacheInvalidArgumentException
+     */
+    public static function limitKeys(array $keys, int $maximum): void
+    {
+        if (count($keys) > $maximum) {
+            throw new CacheInvalidArgumentException("A batch supports at most {$maximum} keys.");
+        }
+    }
+
+    /**
      * Collect string keys for the facade's bulk validation.
      *
      * @param iterable<mixed> $keys

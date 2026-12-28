@@ -27,15 +27,16 @@ final class CacheBatchResults
     }
 
     /**
+     * @template T
      * @param list<string> $keys
-     * @param array<int|string, CacheItemInterface> $items
-     * @return iterable<string, CacheItemInterface>
+     * @param array<int|string, T> $items
+     * @return iterable<string, T>
      */
     public static function items(array $keys, array $items): iterable
     {
         if (!self::requiresKeyPreservation($keys)) {
             // The key-preservation check excludes integer-coercible logical keys.
-            /** @var array<string, CacheItemInterface> $items */
+            /** @var array<string, T> $items */
             return $items;
         }
 
@@ -62,6 +63,25 @@ final class CacheBatchResults
         }
 
         return $items;
+    }
+
+    /**
+     * @param iterable<string, CacheItemInterface> $items
+     * @param callable(string, CacheItemInterface): mixed $resolve
+     * @return iterable<string, mixed>
+     */
+    public static function remember(iterable $items, callable $resolve): iterable
+    {
+        $requested = [];
+        $values = [];
+        foreach ($items as $key => $item) {
+            $requested[] = $key;
+            if (!array_key_exists($key, $values)) {
+                $values[$key] = $resolve($key, $item);
+            }
+        }
+
+        return self::items($requested, $values);
     }
 
     /**

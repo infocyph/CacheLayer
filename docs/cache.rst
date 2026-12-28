@@ -101,6 +101,29 @@ Use ``CacheOptions`` to set ``rememberLockWaitSeconds`` and
 on publication. ``0`` disables jitter and ``null`` preserves the default 8%
 policy with at least one second of jitter range for TTLs above one second.
 
+Resolving a batch of keys
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``rememberMultiple()`` accepts up to 1,000 requested keys and performs one
+initial bulk read. It calls the resolver with each distinct key that still
+misses after the ordinary per-key lock and recheck.
+
+.. code-block:: php
+
+   $reports = $cache->rememberMultiple(
+       ['report.daily', 'report.weekly'],
+       fn (string $key) => buildReport($key),
+       ttl: 60,
+       tags: ['reports'],
+   );
+
+The returned iterable follows ``getItems()`` key handling, including
+numeric strings. Cached ``null`` counts as a hit. To cache an expected
+missing result, return ``null`` and choose an appropriate TTL. Use
+``has()`` when calling ``get()`` elsewhere and you need to distinguish a
+cached ``null`` from a miss. Resolver exceptions propagate immediately.
+Entries successfully cached earlier in the batch remain available.
+
 Fenced resolution in an array cache
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

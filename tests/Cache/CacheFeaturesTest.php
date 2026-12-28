@@ -88,6 +88,64 @@ test('remember caches once and supports tag invalidation', function () use (&$fe
         ->and($featuresFixtureCache->get('hot'))->toBeNull();
 });
 
+test('remember multiple resolves distinct misses and preserves cached nulls and numeric keys', function (): void {
+    $cache = Cache::memory('remember-batch');
+    expect($cache->set('cached', 'stored'))->toBeTrue()
+        ->and($cache->set('null', null))->toBeTrue();
+    $resolved = [];
+    $items = $cache->rememberMultiple(['cached', '0', 'null', '0', 'missing'], function (string $key) use (&$resolved): ?string {
+        $resolved[] = $key;
+
+        return $key === 'missing' ? null : 'resolved';
+    }, tags: ['group']);
+    $pairs = [];
+    foreach ($items as $key => $value) {
+        $pairs[] = [$key, $value];
+    }
+
+    expect($resolved)->toBe(['0', 'missing'])
+        ->and($pairs)->toBe([['cached', 'stored'], ['0', 'resolved'], ['null', null], ['0', 'resolved'], ['missing', null]])
+        ->and($cache->hasItem('missing'))->toBeTrue()
+        ->and($cache->invalidateTag('group'))->toBeTrue()
+        ->and($cache->hasItem('missing'))->toBeFalse()
+        ->and($cache->hasItem('null'))->toBeTrue();
+});
+
+test('remember multiple validates its entire bounded batch before calling a resolver', function (): void {
+    $cache = Cache::memory('remember-batch-invalid');
+    $runs = 0;
+    $resolver = static function (string $key) use (&$runs): string {
+        ++$runs;
+
+        return $key;
+    };
+
+    expect(fn(): iterable => $cache->rememberMultiple(['valid', 'invalid key'], $resolver))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn(): iterable => $cache->rememberMultiple(array_fill(0, 1_001, 'valid'), $resolver))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and($runs)->toBe(0);
+});
+
+test('remember multiple preserves completed results when a resolver throws', function (): void {
+    $cache = Cache::memory('remember-batch-error');
+    $resolved = [];
+    $resolver = static function (string $key) use (&$resolved): string {
+        $resolved[] = $key;
+        if ($key === 'second') {
+            throw new RuntimeException('resolver failed');
+        }
+
+        return $key;
+    };
+
+    expect(fn(): iterable => $cache->rememberMultiple(['first', 'second', 'third'], $resolver))
+        ->toThrow(RuntimeException::class, 'resolver failed')
+        ->and($resolved)->toBe(['first', 'second'])
+        ->and($cache->getMultiple(['first', 'second', 'third']))
+        ->toBe(['first' => 'first', 'second' => null, 'third' => null]);
+});
+
 test('get returns callable defaults without executing or caching them', function () use (&$featuresFixtureCache): void {
     $count = 0;
     $default = function () use (&$count): int {
