@@ -45,6 +45,7 @@ Upgrading from 4.2
   before switching writers. See :doc:`security` for configuration order.
 * Redis and Valkey DSNs now reject query options, fragments, and credentials
   without a password. Inject a configured client for TLS and socket options.
+* Native MongoDB cache collections require an acknowledged write concern.
 * Existing entries keep their persisted format. The new freshness policies
   derive their deadlines from the stored expiration.
 * PHP 8.6 native CQL qualification builds the pinned upstream Scylla driver

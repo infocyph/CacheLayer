@@ -24,6 +24,7 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         string $namespace = 'default',
     ) {
         $this->ns = CacheInput::namespace($namespace);
+        AdapterValueNormalizer::requireMongoAcknowledgements($collection);
 
         foreach (
             [

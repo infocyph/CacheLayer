@@ -14,12 +14,17 @@ Requirements:
 * ``mongodb/mongodb`` package for default client path, or
 * injected collection/client compatible with expected methods
 
+Native ``MongoDB\Collection`` instances must use an acknowledged write
+concern. CacheLayer rejects an unacknowledged configuration before sending
+any cache operations.
+
 Highlights:
 
 * namespace-scoped document storage
 * BSON binary payload persistence without Base64 expansion
-* TTL-aware read-time pruning; production deployments should also install a
-  TTL index on the expiration field for background cleanup
+* read-time expiry based on the stored integer Unix timestamp. MongoDB TTL
+  indexes require a BSON date field, so the stored ``expires`` field does not
+  provide automatic background deletion.
 * native ``$in`` reads and ``bulkWrite()`` mutations
 * atomic coordination via ``Cache::atomic()``
 * ``setIfAbsent()`` uses the unique document ``_id`` as the claim authority

@@ -42,18 +42,21 @@ test('redis cluster adapter honors ttl', function () use ($redisClusterFixture):
     expect($redisClusterFixture->cache->get('ttl'))->toBeNull();
 });
 
-test('redis cluster distinguishes a failed batch reply from absent records', function () use ($redisClusterFixture): void {
-    $cluster = $redisClusterFixture->cluster;
+test('redis cluster distinguishes a failed batch reply from absent records', function (): void {
+    $cluster = new RedisClusterDouble();
+    $open = Cache::redisCluster('cluster-tests', client: $cluster);
     $strict = Cache::redisCluster('cluster-tests', client: $cluster, options: new CacheOptions(failOpen: false));
     $atomic = $strict->atomic() ?? throw new \RuntimeException('Expected atomic capability.');
-    expect($strict->set('record', 'cached'))->toBeTrue();
+    expect($strict->set('record', 'cached'))->toBeTrue()
+        ->and($cluster->mget(['absent-physical-key']))->toBe([false]);
 
     $cluster->failBatchRead = true;
-    expect(fn(): mixed => $strict->get('record'))->toThrow(CacheBackendException::class)
+    expect($cluster->mget(['absent-physical-key']))->toBeFalse()
+        ->and(fn(): mixed => $strict->get('record'))->toThrow(CacheBackendException::class)
         ->and(fn(): iterable => $strict->getMultiple(['record']))->toThrow(CacheBackendException::class)
         ->and(fn(): bool => $strict->setTagged('tagged', 'value', ['group']))->toThrow(CacheBackendException::class)
         ->and(fn(): bool => $atomic->setIfAbsent('record', 'replacement'))->toThrow(CacheBackendException::class)
-        ->and($redisClusterFixture->cache->get('record', 'fallback'))->toBe('fallback');
+        ->and($open->get('record', 'fallback'))->toBe('fallback');
 
     $cluster->failBatchRead = false;
     expect($strict->getMultiple(['missing', 'record']))->toBe(['missing' => null, 'record' => 'cached'])

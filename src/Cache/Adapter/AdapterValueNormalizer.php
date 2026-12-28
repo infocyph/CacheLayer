@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use MongoDB\Collection;
+
 final class AdapterValueNormalizer
 {
     /** @param array<mixed> $values */
@@ -137,6 +140,18 @@ final class AdapterValueNormalizer
         }
 
         return $values;
+    }
+
+    /** @throws CacheInvalidArgumentException */
+    public static function requireMongoAcknowledgements(object $collection): void
+    {
+        if (!$collection instanceof Collection) {
+            return;
+        }
+        $concern = $collection->getWriteConcern();
+        if (in_array($concern->getW(), [0, -1], true) && $concern->getJournal() !== true) {
+            throw new CacheInvalidArgumentException('MongoDB cache collections require acknowledged writes.');
+        }
     }
 
     /**

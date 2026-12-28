@@ -7,7 +7,9 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 use Composer\InstalledVersions;
 use Infocyph\CacheLayer\Cache\Adapter\MongoDbCacheAdapter;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use MongoDB\Client;
+use MongoDB\Driver\WriteConcern;
 use RuntimeException;
 
 $mongoDsn = getenv('IC_MONGODB_DSN');
@@ -46,6 +48,15 @@ afterEach(function () use ($mongoRealFixture): void {
     if (isset($mongoRealFixture->mongoCollection)) {
         $mongoRealFixture->mongoCollection->drop();
     }
+});
+
+test('real MongoDB configuration rejects unacknowledged cache writes', function () use ($mongoRealFixture): void {
+    $collection = $mongoRealFixture->mongoCollection ?? throw new RuntimeException('Expected MongoDB collection.');
+    $withoutAcknowledgment = $collection->withOptions(['writeConcern' => new WriteConcern(0)]);
+
+    expect(fn(): Cache => Cache::mongodb('mongo-real', collection: $withoutAcknowledgment))
+        ->toThrow(CacheInvalidArgumentException::class, 'MongoDB cache collections require acknowledged writes.')
+        ->and($mongoRealFixture->mongoCache->set('acknowledged', 'value'))->toBeTrue();
 });
 
 test('real MongoDB stores, expires, tags, and clears cache records', function () use ($mongoRealFixture): void {
