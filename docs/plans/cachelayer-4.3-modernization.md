@@ -78,7 +78,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | Redis Stream failure preservation, SQLite cursor concurrency and lag diagnostics verified. Node coherence and sustained recovery remain open. |
 | P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Polling deadlines and all-or-nothing Redis and Valkey counter initialization with TTL implemented. Remaining lock and counter contracts are open. |
 | P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity rotation, bounded compression and wire-size selection verified. Native allocation and backend trust audits remain open. |
-| P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Pending |
+| P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Configurable isolated limits and flush-safe Fiber interleavings implemented. Byte budgets, TTL and longer soak remain open. |
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Facade metric collection can be disabled. Remaining diagnostics are open. |
 | P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | Pending |
 | P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | Pending |
@@ -261,16 +261,16 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 
 | ID | Priority | Candidate / acceptance scope | State |
 | --- | --- | --- | --- |
-| MZ01 | P1 | Configurable memoization capacity | Pending |
-| MZ02 | P0 | Retained-value byte and object-lifetime audit | Pending |
+| MZ01 | P1 | Configurable memoization capacity | Isolated memoizers support per-bucket entry and aggregate object-bucket limits. Existing defaults stay compatible. |
+| MZ02 | P0 | Retained-value byte and object-lifetime audit | Counts can be bounded. Cached object graphs may retain their owners until flush. Byte budgets remain open. |
 | MZ03 | P1 | Optional TTL for memoized values | Pending |
 | MZ04 | P1 | Callable fingerprint optimization | Pending |
 | MZ05 | P1 | Reusable explicit memoization identities | Pending |
-| MZ06 | P0 | WeakMap key/value retention-cycle audit | Pending |
-| MZ07 | P1 | Concurrent memoized computation semantics | Pending |
-| MZ08 | P1 | Exception and failure memoization policies | Pending |
-| MZ09 | P0 | Explicit request/job scope lifecycle | Pending |
-| MZ10 | P0 | Runwire 5.0 integration and persistent-worker qualification (P00-02 migration and P12 lifecycle review) | Pending |
+| MZ06 | P0 | WeakMap key/value retention-cycle audit | Verified that a cached value referring to its owner holds the bucket until flush. The reference lifecycle is documented. |
+| MZ07 | P1 | Concurrent memoized computation semantics | The first published result stays cached. Interleaved computations on separate keys survive within an object bucket. Flush discards earlier publication. |
+| MZ08 | P1 | Exception and failure memoization policies | Default propagation and retry verified. Explicit failure caching remains open. |
+| MZ09 | P0 | Explicit request/job scope lifecycle | Existing Runwire host-supplied request isolation and explicit flush verified. In-flight work cannot repopulate a flushed memoizer. |
+| MZ10 | P0 | Runwire 5.0 integration and persistent-worker qualification (P00-02 migration and P12 lifecycle review) | Focused lifecycle and cancellation verification passed. Final hosted Runwire lanes and sustained resource qualification remain separate gates. |
 
 ### Observability and operational diagnostics (P13)
 
@@ -376,13 +376,14 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P06-01 | Configurable deferred entry limit and retry safety (MEM06) | MEM, DATA-01/06, COMPAT-02 | Capacity, replacements, nested commit, SQLite rollback and retry | Verified locally and in hosted CI. | `02650f2` |
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
 | P06-03 | Bounded WeakMap reference cleanup and preservation on failed replacement (MEM03/07, OPT16) | MEM-07, DATA-06, PERF-07, COMPAT-02 | Collected-object pressure, live object identity, invalid replacement and interleaved reads | Full host commit gate passed. | `8334be9` |
-| P07-01 | Fence same-instance tier promotion across overlapping mutations (TIR02/03) | DATA-06, PERF, STRUCT, COMPAT-02 | Single/batch lower-tier reads, delete and tag invalidation, clear overtaking a save, reconciliation and matched reads | Focused validation passed. | Tiered promotion batch |
+| P07-01 | Fence same-instance tier promotion across overlapping mutations (TIR02/03) | DATA-06, PERF, STRUCT, COMPAT-02 | Single/batch lower-tier reads, delete and tag invalidation, clear overtaking a save, reconciliation and matched reads | Full host commit gate passed. | `dff2458` |
 | P09-01 | Redis Stream read classification, recovery preservation and status (CLU06/07/10, OBS03/07, SEC12) | DATA-02/03, OBS-01, TYPE, COMPAT-02 | Native Redis error and empty replies, cursor and local state, lag transitions, redaction and Sphinx | Full host commit gate and strict Sphinx passed. | `201311b` |
 | P09-02 | Guard SQLite cursor advancement, initialization and recovery against a stale position (CLU08) | DATA-01/06, COMPAT-02, TYPE | Separate SQLite connections, deterministic replay barrier, existing recovery and outbox regressions | Full host commit gate passed. | `5a1930e` |
 | P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host and hosted verification passed. | `439ac5b` |
 | P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Host and hosted verification passed. | `53509ff` |
 | P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `94bc745` |
 | P11-02 | Wire-size compression crossover, compatible formats and closure decode reuse (SEC02/04–06, OPT03/18) | SEC-04, TYPE, MEM-01, PERF, COMPAT-02 | Fit at the configured signed-record limit, bounded gzip decode, undefined version rejection, closure fixtures and Sphinx | Full host commit gate and strict Sphinx passed. | `43b9c82` |
+| P12-01 | Bound isolated memoization and preserve request/flush ownership across Fibers (MZ01/02/06–10) | MEM-07, OPS, PERF, COMPAT-02 | Concurrent same-key and distinct-key results, thrown callbacks, weak ownership, limits and Runwire Fibers | Focused validation passed. | Memoizer ownership batch |
 | P13-01 | Collector bypass for facade and atomic operations (OBS01 and OPT21) | OBS-01, PERF, COMPAT-02 | Toggle with existing atomic capability, default-path throughput and strict Sphinx | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `e06c170` |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 
@@ -415,6 +416,7 @@ For every completed ID record canonical batch, existing/new contract, native sup
 - P10-02 reproduced a partial mutation on both native providers when the first counter update succeeded and expiration was rejected. Initialization now stores the exact decimal value and TTL in a single server command. Updates retain native integer arithmetic, the existing expiration, and one client round trip. The focused native run passed 7 tests and 41 assertions, including separate-process contention. Counter-only ACLs must allow `SET` on the counter namespace. [Redis SET](https://redis.io/docs/latest/commands/set/) and [Valkey SET](https://valkey.io/commands/set/).
 - P11-01 keeps the existing authenticated envelope. Operators can deploy readers that accept both keys before switching writes. Previous keys enable read compatibility only, and ordinary overwrites or expiry retire old records. Focused tests cover active-key writes, rollback reads, unchanged identity binding, sensitive configuration parameters and invalid lists.
 - P11-02 reproduced a signed write rejected at a limit that accommodated the plain record. Compression now compares the full record markers and Base64 size before choosing gzip. Unknown formats still miss. Closure decoding reuses its first Base64 result. Focused payload, containment and closure tests passed 62 tests and 224 assertions. Byte limits still allow trusted application callbacks to allocate their own memory.
+- P12-01 reproduced six memoization races across Fibers and flush. Memoizer and OnceMemoizer preserve the first published result and reject publication across flush. OnceMemoizer uses the cache array's insertion order for eviction. Focused memoization and Runwire tests passed 61 tests and 341 assertions. Seven interleaved validated samples on PHP 8.5.4 measured −0.05% for static memo hits, +0.25% for object hits and 2.15 times the original throughput for once misses at capacity. A/A differences were below 0.27%.
 - P13-01 preserves the default collector and the metrics interface used by third-party facades. Focused tests passed 35 tests and 154 assertions. In seven interleaved PHP 8.5.4 samples of validated memory-cache reads with CLI OPcache disabled, median RPM changed −0.22% with metrics enabled and +4.29% with metrics disabled versus `94bc745`. The A/A difference was +0.20%. These are component measurements.
 
 ## 9. Open risks and decisions

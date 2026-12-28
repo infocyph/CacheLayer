@@ -26,7 +26,10 @@ remember(object, callable, params)
 ``remember($object, $callable, $params)`` caches values per object instance
 (using ``WeakMap`` inside ``Memoizer``).
 
-When the object is garbage-collected, its memoized bucket is removable.
+The bucket is removed when its owner is garbage-collected. A cached value
+can keep the owner alive if its object graph refers back to the owner. Use a
+request-owned memoizer or flush it at the job boundary when results retain
+their owners.
 
 .. code-block:: php
 
@@ -42,12 +45,25 @@ once(callback)
 Key details:
 
 * cache key includes the exact caller file/line/context + callback fingerprint
-* closure source fingerprinting is memoized
-* bounded cache size (2048 entries), oldest entry evicted
+* bounded cache size of 2,048 entries with oldest-entry eviction
 
 .. code-block:: php
 
-   $token = once(fn () => bin2hex(random_bytes(16)));
+   $columns = once(fn () => loadColumnNames());
+
+Isolated capacity and overlapping calls
+---------------------------------------
+
+``Memoizer::isolated(maxEntries: 256, maxObjectBuckets: 64)`` creates an
+independent memoizer with up to 256 entries per bucket and 64 object buckets.
+The limit applies to entry counts. A new object computes without storing when
+the object limit is reached. Buckets for existing objects continue to work.
+
+Overlapping calls can each compute a result. A result already published for
+the key stays cached until eviction or flush. A concurrent caller still
+receives its own result. Exceptions propagate without creating a cache entry.
+If the memoizer is flushed during a computation, that computation can finish
+and return its value without repopulating the flushed cache.
 
 Inspecting/Resetting Memoizer State
 -----------------------------------

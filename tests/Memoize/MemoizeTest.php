@@ -6,6 +6,7 @@ namespace Infocyph\CacheLayer\Tests\Memoize;
 
 use Infocyph\CacheLayer\Memoize\Memoizer;
 use Closure;
+use Fiber;
 use ReflectionClass;
 use stdClass;
 use WeakReference;
@@ -303,4 +304,124 @@ it('memoizer distinguishes named argument bindings with the same values', functi
         ->and($memoizer->getFor($owner, $callback, ['left' => 1, 'right' => 2]))->toBe(-1)
         ->and($memoizer->getFor($owner, $callback, ['right' => 1, 'left' => 2]))->toBe(1)
         ->and($memoizer->get($callback, ['left' => 1, 'right' => 2]))->toBe(-1);
+});
+
+it('keeps the first committed memoized result across interleaved computations', function (bool $perObject): void {
+    $memo = Memoizer::isolated();
+    $owner = new stdClass();
+    $fetch = static fn(Closure $callback): mixed => $perObject
+        ? $memo->getFor($owner, $callback)
+        : $memo->get($callback);
+    $runs = 0;
+    $work = static function () use (&$runs): int {
+        $value = ++$runs;
+        if ($value === 1) {
+            Fiber::suspend();
+        }
+
+        return $value;
+    };
+
+    $older = new Fiber(fn(): mixed => $fetch($work));
+    $older->start();
+    expect($older->isSuspended())->toBeTrue()
+        ->and($fetch($work))->toBe(2);
+    $older->resume();
+
+    expect($older->getReturn())->toBe(1)
+        ->and($fetch($work))->toBe(2)
+        ->and($runs)->toBe(2);
+})->with([false, true]);
+
+it('does not restore values when a suspended memoized computation crosses a flush', function (bool $perObject): void {
+    $memo = Memoizer::isolated();
+    $owner = new stdClass();
+    $fetch = static fn(Closure $callback): mixed => $perObject
+        ? $memo->getFor($owner, $callback)
+        : $memo->get($callback);
+    $runs = 0;
+    $work = static function () use (&$runs): int {
+        $value = ++$runs;
+        if ($value === 1) {
+            Fiber::suspend();
+        }
+
+        return $value;
+    };
+    $reader = new Fiber(fn(): mixed => $fetch($work));
+    $reader->start();
+    $memo->flush();
+    $reader->resume();
+
+    expect($reader->getReturn())->toBe(1)
+        ->and($fetch($work))->toBe(2)
+        ->and($fetch($work))->toBe(2);
+})->with([false, true]);
+
+it('retains distinct in-flight computations in the same object bucket', function (): void {
+    $memo = Memoizer::isolated();
+    $owner = new stdClass();
+    $first = static function (): string {
+        Fiber::suspend();
+
+        return 'first';
+    };
+    $runs = 0;
+    $second = static function () use (&$runs): int {
+        return ++$runs;
+    };
+    $reader = new Fiber(fn(): mixed => $memo->getFor($owner, $first));
+    $reader->start();
+    expect($memo->getFor($owner, $second))->toBe(1);
+    $reader->resume();
+
+    expect($reader->getReturn())->toBe('first')
+        ->and($memo->getFor($owner, $second))->toBe(1);
+});
+
+it('can bound object buckets and reuse capacity after an owner is released', function (): void {
+    $memo = Memoizer::isolated(maxEntries: 1, maxObjectBuckets: 1);
+    $first = new stdClass();
+    $second = new stdClass();
+    $runs = 0;
+    $work = static function () use (&$runs): int {
+        return ++$runs;
+    };
+    expect($memo->getFor($first, $work))->toBe(1)
+        ->and($memo->getFor($first, $work))->toBe(1)
+        ->and($memo->getFor($second, $work))->toBe(2)
+        ->and($memo->getFor($second, $work))->toBe(3);
+    unset($first);
+
+    expect($memo->getFor($second, $work))->toBe(4)
+        ->and($memo->getFor($second, $work))->toBe(4);
+});
+
+it('retains an owner reachable from its cached value until the memoizer flushes', function (): void {
+    $memoizer = Memoizer::isolated();
+    $owner = new stdClass();
+    $ref = WeakReference::create($owner);
+    $producer = static fn(): object => $owner;
+    expect($memoizer->getFor($owner, $producer))->toBe($owner);
+    unset($owner, $producer);
+
+    expect($ref->get())->toBeInstanceOf(stdClass::class);
+    $memoizer->flush();
+    expect($ref->get())->toBeNull();
+});
+
+it('memoizer retries after an exception and retains the successful result', function (): void {
+    $memoizer = Memoizer::isolated();
+    $calls = 0;
+    $producer = static function () use (&$calls): string {
+        if (++$calls === 1) {
+            throw new \RuntimeException('temporary failure');
+        }
+
+        return 'recovered';
+    };
+    expect(fn(): mixed => $memoizer->get($producer))->toThrow(\RuntimeException::class, 'temporary failure')
+        ->and($memoizer->get($producer))->toBe('recovered')
+        ->and($memoizer->get($producer))->toBe('recovered')
+        ->and($calls)->toBe(2);
 });

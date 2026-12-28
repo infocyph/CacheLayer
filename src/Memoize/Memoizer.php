@@ -4,16 +4,17 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Memoize;
 
+use InvalidArgumentException;
 use ReflectionException;
 use WeakMap;
 
 final class Memoizer
 {
-    use MemoizeTrait;
-
     private const int CACHE_LIMIT = 2048;
 
     private static ?self $instance = null;
+
+    private int $generation = 0;
 
     private int $hits = 0;
 
@@ -25,8 +26,10 @@ final class Memoizer
     /** @var array<string, mixed> */
     private array $staticCache = [];
 
-    private function __construct()
-    {
+    private function __construct(
+        private readonly int $maxEntries = self::CACHE_LIMIT,
+        private readonly ?int $maxObjectBuckets = null,
+    ) {
         $this->objectCache = new WeakMap();
     }
 
@@ -35,14 +38,22 @@ final class Memoizer
         return self::$instance ??= new self();
     }
 
-    /** Create independent memoization state without using the process singleton. */
-    public static function isolated(): self
+    /**
+     * Create independent memoization state without using the process singleton.
+     * @throws InvalidArgumentException
+     */
+    public static function isolated(int $maxEntries = self::CACHE_LIMIT, ?int $maxObjectBuckets = null): self
     {
-        return new self();
+        if ($maxEntries < 1 || ($maxObjectBuckets !== null && $maxObjectBuckets < 1)) {
+            throw new InvalidArgumentException('Memoization entry and object bucket limits must be positive.');
+        }
+
+        return new self($maxEntries, $maxObjectBuckets);
     }
 
     public function flush(): void
     {
+        ++$this->generation;
         $this->staticCache = [];
         $this->objectCache = new WeakMap();
         $this->hits = $this->misses = 0;
@@ -70,9 +81,11 @@ final class Memoizer
         }
 
         $this->misses++;
+        $generation = $this->generation;
         $value = $callable(...$params);
-        self::evictOldestIfFull($this->staticCache);
-        $this->staticCache[$cacheKey] = $value;
+        if ($this->generation === $generation && !array_key_exists($cacheKey, $this->staticCache)) {
+            $this->store($this->staticCache, $cacheKey, $value);
+        }
 
         return $value;
     }
@@ -100,11 +113,25 @@ final class Memoizer
             return $bucket[$cacheKey];
         }
 
+        unset($bucket);
         $this->misses++;
+        $generation = $this->generation;
         $value = $callable(...$params);
-        self::evictOldestIfFull($bucket);
-        $bucket[$cacheKey] = $value;
-        $this->objectCache[$object] = $bucket;
+        if ($this->generation !== $generation) {
+            return $value;
+        }
+
+        $bucket = $this->objectCache[$object] ?? null;
+        if ($bucket === null && $this->maxObjectBuckets !== null
+            && count($this->objectCache) >= $this->maxObjectBuckets) {
+            return $value;
+        }
+
+        $bucket ??= [];
+        if (!array_key_exists($cacheKey, $bucket)) {
+            $this->store($bucket, $cacheKey, $value);
+            $this->objectCache[$object] = $bucket;
+        }
 
         return $value;
     }
@@ -145,12 +172,11 @@ final class Memoizer
      * @param array $cache The cache bucket.
      * @phpstan-param array<string, mixed> $cache
      */
-    private static function evictOldestIfFull(array &$cache): void
+    private function store(array &$cache, string $key, mixed $value): void
     {
-        if ($cache === [] || count($cache) < self::CACHE_LIMIT) {
-            return;
+        $cache[$key] = $value;
+        if (count($cache) > $this->maxEntries) {
+            unset($cache[array_key_first($cache)]);
         }
-
-        unset($cache[array_key_first($cache)]);
     }
 }

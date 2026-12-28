@@ -64,32 +64,26 @@ it('keeps internal cache bounded', function () {
     $memoizer = OnceMemoizer::instance();
     $ref = new ReflectionClass(OnceMemoizer::class);
     $cacheProp = $ref->getProperty('cache');
-    $orderProp = $ref->getProperty('order');
 
     $seedCache = [];
-    $seedOrder = [];
     for ($i = 0; $i < 2048; $i++) {
         $key = 'seed-'.$i;
         $seedCache[$key] = $i;
-        $seedOrder[] = $key;
     }
 
     $cacheProp->setValue($memoizer, $seedCache);
-    $orderProp->setValue($memoizer, $seedOrder);
 
     $value = (function () use ($memoizer): mixed {
         return $memoizer->once(static fn (): string => 'fresh');
     })();
 
     $cache = $cacheProp->getValue($memoizer);
-    $order = $orderProp->getValue($memoizer);
-    if (!is_array($cache) || !is_array($order)) {
-        throw new RuntimeException('Expected memoization cache and order arrays.');
+    if (!is_array($cache)) {
+        throw new RuntimeException('Expected a memoization cache array.');
     }
 
     expect($value)->toBe('fresh')
         ->and(count($cache))->toBe(2048)
-        ->and(count($order))->toBe(2048)
         ->and(array_key_exists('seed-0', $cache))->toBeFalse();
 });
 
@@ -112,4 +106,21 @@ it('flush resets cache state', function () {
         ->and($second)->toBe(1)
         ->and($third)->toBe(2)
         ->and($counter)->toBe(2);
+});
+
+it('does not cache a once value when the calculation crossed a flush', function (): void {
+    $memoizer = OnceMemoizer::instance();
+    $call = static fn(): mixed => $memoizer->once(static function (): int {
+        Fiber::suspend();
+
+        return 1;
+    });
+    $reader = new Fiber($call);
+    $reader->start();
+    $memoizer->flush();
+    $reader->resume();
+
+    $cache = new ReflectionProperty($memoizer, 'cache');
+    expect($reader->getReturn())->toBe(1)
+        ->and($cache->getValue($memoizer))->toBe([]);
 });
