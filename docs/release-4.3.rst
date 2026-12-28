@@ -19,6 +19,8 @@ Cache policies
 * ``rememberFenced()`` protects publication in a shared non-evicting array
   adapter or a SQLite-only Node cache. A peer using the same SQLite file and
   namespace can revoke the reservation by invalidating or replacing the key.
+* :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable
+  identities, and opt-in retention of exceptions.
 
 Cluster and Node deployments
 ============================

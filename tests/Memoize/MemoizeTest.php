@@ -425,3 +425,83 @@ it('memoizer retries after an exception and retains the successful result', func
         ->and($memoizer->get($producer))->toBe('recovered')
         ->and($calls)->toBe(2);
 });
+
+test('isolated memoization expires both scalar and object-owned entries', function (): void {
+    $memo = Memoizer::isolated(ttlSeconds: 0.1);
+    $owner = new stdClass();
+    $calls = 0;
+    $load = static function () use (&$calls): ?int {
+        ++$calls;
+
+        return $calls === 1 ? null : $calls;
+    };
+    expect($memo->get($load))->toBeNull()
+        ->and($memo->get($load))->toBeNull()
+        ->and($memo->getFor($owner, $load))->toBe(2)
+        ->and($memo->getFor($owner, $load))->toBe(2);
+    usleep(150_000);
+    expect($memo->get($load))->toBe(3)->and($memo->getFor($owner, $load))->toBe(4);
+});
+
+test('explicit memoization identities are scoped by their arguments and owner', function (): void {
+    $memo = Memoizer::isolated();
+    $owner = new stdClass();
+    $actual = static fn(int $id): int => $id * 2;
+    $unused = static fn(int $id): int => $id * 9;
+    expect($memo->get($actual, [2], identity: 'report'))->toBe(4)
+        ->and($memo->get($unused, [2], identity: 'report'))->toBe(4)
+        ->and($memo->get($unused, [3], identity: 'report'))->toBe(27)
+        ->and($memo->getFor($owner, $unused, [2], identity: 'report'))->toBe(18)
+        ->and($memo->get($actual, [2]))->toBe(4);
+});
+
+test('expiring memoization respects overlapping publication and flush', function (): void {
+    $memo = Memoizer::isolated(ttlSeconds: 30.0);
+    $owner = new stdClass();
+    $pause = static function (): string {
+        Fiber::suspend();
+
+        return 'older';
+    };
+    $newer = static fn(): string => 'newer';
+
+    $first = new Fiber(fn(): mixed => $memo->getFor($owner, $pause, identity: 'shared'));
+    $first->start();
+    expect($memo->getFor($owner, $newer, identity: 'shared'))->toBe('newer');
+    $first->resume();
+    expect($first->getReturn())->toBe('older')
+        ->and($memo->getFor($owner, $newer, identity: 'shared'))->toBe('newer');
+
+    $second = new Fiber(fn(): mixed => $memo->get($pause, identity: 'flush'));
+    $second->start();
+    $memo->flush();
+    $second->resume();
+    expect($second->getReturn())->toBe('older')
+        ->and($memo->get($newer, identity: 'flush'))->toBe('newer');
+});
+
+test('finite memoized failure caching preserves thrown instances and propagates cancellation', function (): void {
+    $memo = Memoizer::isolated(ttlSeconds: 30.0, cacheFailures: true);
+    $calls = 0;
+    $failure = new \RuntimeException('source unavailable');
+    $load = static function () use (&$calls, $failure): never {
+        ++$calls;
+
+        throw $failure;
+    };
+    expect(fn(): mixed => $memo->get($load))->toThrow($failure)
+        ->and(fn(): mixed => $memo->get($load))->toThrow($failure)
+        ->and($calls)->toBe(1);
+    $cancelCalls = 0;
+    $cancel = static function () use (&$cancelCalls): never {
+        ++$cancelCalls;
+
+        throw new \Infocyph\Runwire\Exception\CancelledException(
+            \Infocyph\Runwire\Runtime\Enum\CancellationReason::DEADLINE_EXCEEDED,
+        );
+    };
+    expect(fn(): mixed => $memo->get($cancel))->toThrow(\Infocyph\Runwire\Exception\CancelledException::class)
+        ->and(fn(): mixed => $memo->get($cancel))->toThrow(\Infocyph\Runwire\Exception\CancelledException::class)
+        ->and($cancelCalls)->toBe(2)
+        ->and(fn() => Memoizer::isolated(cacheFailures: true))->toThrow(\InvalidArgumentException::class);
+});

@@ -9,7 +9,7 @@ if (!function_exists('memoize')) {
     /**
      * @param array<array-key, mixed> $params
      *
-     * @throws ReflectionException
+     * @throws Exception From the supplied callable or a configured memoized failure.
      * @throws LogicException
      * @throws OverflowException
      */
@@ -31,7 +31,7 @@ if (!function_exists('remember')) {
     /**
      * @param array<array-key, mixed> $params
      *
-     * @throws ReflectionException
+     * @throws Exception From the supplied callable or a configured memoized failure.
      * @throws InvalidArgumentException
      * @throws LogicException
      * @throws OverflowException

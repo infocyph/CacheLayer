@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Memoize;
 
+use Exception;
+use Infocyph\Runwire\Exception\CancelledException;
 use InvalidArgumentException;
-use ReflectionException;
 use WeakMap;
 
 final class Memoizer
@@ -29,6 +30,8 @@ final class Memoizer
     private function __construct(
         private readonly int $maxEntries = self::CACHE_LIMIT,
         private readonly ?int $maxObjectBuckets = null,
+        private readonly ?float $ttlSeconds = null,
+        private readonly bool $cacheFailures = false,
     ) {
         $this->objectCache = new WeakMap();
     }
@@ -42,13 +45,25 @@ final class Memoizer
      * Create independent memoization state without using the process singleton.
      * @throws InvalidArgumentException
      */
-    public static function isolated(int $maxEntries = self::CACHE_LIMIT, ?int $maxObjectBuckets = null): self
-    {
+    public static function isolated(
+        int $maxEntries = self::CACHE_LIMIT,
+        ?int $maxObjectBuckets = null,
+        ?float $ttlSeconds = null,
+        bool $cacheFailures = false,
+    ): self {
         if ($maxEntries < 1 || ($maxObjectBuckets !== null && $maxObjectBuckets < 1)) {
             throw new InvalidArgumentException('Memoization entry and object bucket limits must be positive.');
         }
 
-        return new self($maxEntries, $maxObjectBuckets);
+        if ($ttlSeconds !== null && (!is_finite($ttlSeconds) || $ttlSeconds <= 0.0)) {
+            throw new InvalidArgumentException('Memoization TTL must be finite and positive.');
+        }
+
+        if ($cacheFailures && $ttlSeconds === null) {
+            throw new InvalidArgumentException('Caching memoized failures requires a finite TTL.');
+        }
+
+        return new self($maxEntries, $maxObjectBuckets, $ttlSeconds, $cacheFailures);
     }
 
     public function flush(): void
@@ -60,19 +75,23 @@ final class Memoizer
     }
 
     /**
-     * @throws ReflectionException
      * @param callable $callable The callable argument.
      * @param array $params The params argument.
      * @phpstan-param array<array-key, mixed> $params
      * @throws \InvalidArgumentException
      * @throws \LogicException
+     * @throws Exception A memoized resolver failure when failure caching is enabled.
      */
-    public function get(callable $callable, array $params = []): mixed
+    public function get(callable $callable, array $params = [], ?string $identity = null): mixed
     {
         $cacheKey = self::buildCacheKey(
-            CallableFingerprint::callable($callable),
+            $identity === null ? CallableFingerprint::callable($callable) : self::explicitIdentity($identity),
             $params,
         );
+
+        if ($this->ttlSeconds !== null) {
+            return $this->getExpiring(null, $cacheKey, $callable, $params, $this->ttlSeconds);
+        }
 
         if (array_key_exists($cacheKey, $this->staticCache)) {
             $this->hits++;
@@ -91,20 +110,24 @@ final class Memoizer
     }
 
     /**
-     * @throws ReflectionException
      * @param object $object The object argument.
      * @param callable $callable The callable argument.
      * @param array $params The params argument.
      * @phpstan-param array<array-key, mixed> $params
      * @throws \InvalidArgumentException
      * @throws \LogicException
+     * @throws Exception A memoized resolver failure when failure caching is enabled.
      */
-    public function getFor(object $object, callable $callable, array $params = []): mixed
+    public function getFor(object $object, callable $callable, array $params = [], ?string $identity = null): mixed
     {
         $cacheKey = self::buildCacheKey(
-            CallableFingerprint::callable($callable),
+            $identity === null ? CallableFingerprint::callable($callable) : self::explicitIdentity($identity),
             $params,
         );
+
+        if ($this->ttlSeconds !== null) {
+            return $this->getExpiring($object, $cacheKey, $callable, $params, $this->ttlSeconds);
+        }
 
         $bucket = $this->objectCache[$object] ?? [];
         if (array_key_exists($cacheKey, $bucket)) {
@@ -166,6 +189,98 @@ final class Memoizer
         }
 
         return $signature . '|' . hash('xxh128', serialize($normalized));
+    }
+
+    /** @throws InvalidArgumentException */
+    private static function explicitIdentity(string $identity): string
+    {
+        $length = strlen($identity);
+        if ($length < 1 || $length > 256) {
+            throw new InvalidArgumentException('A memoization identity must contain 1-256 bytes.');
+        }
+
+        return 'explicit:' . $length . ':' . $identity;
+    }
+
+    /** @param array<string, mixed> $bucket */
+    private function discardExpired(?object $owner, string $key, array $bucket): void
+    {
+        if ($owner === null) {
+            unset($this->staticCache[$key]);
+
+            return;
+        }
+        unset($bucket[$key]);
+        if ($bucket === []) {
+            unset($this->objectCache[$owner]);
+
+            return;
+        }
+        $this->objectCache[$owner] = $bucket;
+    }
+
+    /**
+     * @param array<array-key, mixed> $params
+     * @throws Exception
+     */
+    private function getExpiring(
+        ?object $owner,
+        string $key,
+        callable $callable,
+        array $params,
+        float $ttl,
+    ): mixed {
+        $bucket = $owner === null ? $this->staticCache : ($this->objectCache[$owner] ?? []);
+        $current = $bucket[$key] ?? null;
+        if ($current instanceof ExpiringMemoizedValue && $current->isLive()) {
+            ++$this->hits;
+
+            return $current->result();
+        }
+        if ($current instanceof ExpiringMemoizedValue) {
+            $this->discardExpired($owner, $key, $bucket);
+        }
+        unset($bucket, $current);
+
+        ++$this->misses;
+        $generation = $this->generation;
+
+        try {
+            $entry = new ExpiringMemoizedValue($callable(...$params), $ttl);
+        } catch (Exception $failure) {
+            if (!$this->cacheFailures || $failure instanceof CancelledException) {
+                throw $failure;
+            }
+            $entry = new ExpiringMemoizedValue(null, $ttl, $failure);
+        }
+        if ($generation === $this->generation) {
+            $this->publishExpiring($owner, $key, $entry);
+        }
+
+        return $entry->result();
+    }
+
+    private function publishExpiring(?object $owner, string $key, ExpiringMemoizedValue $entry): void
+    {
+        if ($owner === null) {
+            $bucket = &$this->staticCache;
+        } else {
+            $bucket = $this->objectCache[$owner] ?? [];
+        }
+        $current = $bucket[$key] ?? null;
+        if ($current instanceof ExpiringMemoizedValue && $current->isLive()) {
+            return;
+        }
+        if ($owner !== null && !isset($this->objectCache[$owner])
+            && $this->maxObjectBuckets !== null && count($this->objectCache) >= $this->maxObjectBuckets) {
+            return;
+        }
+
+        unset($bucket[$key]);
+        $this->store($bucket, $key, $entry);
+        if ($owner !== null) {
+            $this->objectCache[$owner] = $bucket;
+        }
     }
 
     /**
