@@ -13,8 +13,8 @@ use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Psr\Cache\CacheItemInterface;
 
 /**
- * @phpstan-type FencedReservation array{owner: object, deadline: float, tags: array<int|string, string>}
- * @psalm-type FencedReservation = array{owner: object, deadline: float, tags: array<int|string, string>}
+ * @phpstan-type FencedReservation array{owner: string, deadline: float, tags: array<int|string, string>}
+ * @psalm-type FencedReservation = array{owner: string, deadline: float, tags: array<int|string, string>}
  */
 final class ArrayCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomicCachePoolInterface, TagGenerationCacheInterface
 {
@@ -328,7 +328,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             throw new CacheBackendException('A cache resolver cannot reserve all of its tag generations.');
         }
         $reservation = [
-            'owner' => new \stdClass(),
+            'owner' => self::newGeneration(),
             'deadline' => (float) hrtime(true) / 1e9 + $this->options()->rememberLockLeaseSeconds,
             'tags' => $generations,
         ];

@@ -130,6 +130,12 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         return $l2 && $l1;
     }
 
+    /** @internal */
+    public function fencedAuthority(): ?NodeSqliteCacheAdapter
+    {
+        return $this->supportsAtomicCache() ? $this->l2 : null;
+    }
+
     /**
      * @throws Throwable
      */

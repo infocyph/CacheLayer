@@ -9,6 +9,8 @@ use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Cache\Lock\LockHandle;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
+use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Infocyph\Runwire\Exception\CancelledException;
 use Psr\Cache\CacheItemInterface;
 use Throwable;
@@ -38,7 +40,7 @@ trait ResolvesCacheValues
     }
 
     /**
-     * Resolve a miss with publication fenced by the same array adapter's mutations.
+     * Resolve a miss with publication fenced by mutations in the same cache authority.
      *
      * @param callable(): mixed $resolver
      * @param array<mixed> $tags
@@ -47,6 +49,7 @@ trait ResolvesCacheValues
      * @throws \InvalidArgumentException
      * @throws \RuntimeException
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws Throwable
      */
     public function rememberFenced(
         string $key,
@@ -54,8 +57,10 @@ trait ResolvesCacheValues
         mixed $ttl = null,
         array $tags = [],
     ): mixed {
-        if (!$this->adapter instanceof Adapter\ArrayCacheAdapter || !$this->adapter->supportsAtomicCache()) {
-            throw new CacheInvalidArgumentException('Fenced resolution requires an array cache without entry eviction.');
+        $authority = $this->adapter instanceof NodeCacheAdapter ? $this->adapter->fencedAuthority() : $this->adapter;
+        if (!$authority instanceof NodeSqliteCacheAdapter
+            && !($authority instanceof Adapter\ArrayCacheAdapter && $authority->supportsAtomicCache())) {
+            throw new CacheInvalidArgumentException('Fenced resolution requires a non-evicting array cache or a SQLite-only Node cache.');
         }
         CacheInput::key($key);
         $ttl = CacheInput::ttl($ttl);
@@ -66,20 +71,20 @@ trait ResolvesCacheValues
             return $item->get();
         }
 
-        $reservation = $this->adapter->reserveFenced($key, $tags);
+        $reservation = $authority->reserveFenced($key, $tags);
 
         try {
             $value = $resolver();
             if ($ttl === null || $ttl > 0) {
                 $ttlSeconds = CacheInput::jitteredTtl($ttl, $this->options->rememberTtlJitterPercent);
-                $record = new CacheItem($this->adapter, $key)->set($value)
+                $record = new CacheItem($authority, $key)->set($value)
                     ->setTagGenerations($reservation['tags'])->expiresAfter($ttlSeconds);
-                $this->adapter->publishFenced($record, $reservation);
+                $authority->publishFenced($record, $reservation);
             }
 
             return $value;
         } finally {
-            $this->adapter->releaseFenced($key, $reservation);
+            $authority->releaseFenced($key, $reservation);
         }
     }
 

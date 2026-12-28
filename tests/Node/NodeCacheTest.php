@@ -26,6 +26,7 @@ use Infocyph\CacheLayer\Node\Maintenance\NodeCachePruner;
 use Infocyph\CacheLayer\Node\NodeCache;
 use Infocyph\CacheLayer\Node\NodeCacheConfig;
 use Infocyph\CacheLayer\Tests\Cache\Support\FaultingFileCacheAdapter;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Psr\Cache\CacheItemInterface;
 
 $nodeFixtureDirectory = '';
@@ -629,4 +630,70 @@ test('node L2-only cache delegates native SQLite atomic operations', function ()
         ->and($peer->compareAndSet('claim', 1, 3))->toBeTrue()
         ->and($atomic->getAndDelete('claim'))->toBe(3)
         ->and($second->has('claim'))->toBeFalse();
+});
+
+test('SQLite resolver reservations are visible to peers and revoked by committed mutations', function (string $mutation) use (&$nodeFixtureConfig): void {
+    $first = NodeCache::create($nodeFixtureConfig);
+    $second = NodeCache::create($nodeFixtureConfig);
+    $resolver = new \Fiber(static fn (): mixed => $first->rememberFenced('resolution', static function (): string {
+        \Fiber::suspend();
+
+        return 'older';
+    }, tags: ['group']));
+    $resolver->start();
+
+    expect($second->has('resolution'))->toBeFalse()
+        ->and(fn (): mixed => $second->rememberFenced('resolution', static fn (): string => 'contender'))
+        ->toThrow(\Infocyph\CacheLayer\Exceptions\CacheBackendException::class);
+    $changed = match ($mutation) {
+        'delete' => $second->delete('resolution'),
+        'clear' => $second->clear(),
+        'tag' => $second->invalidateTag('group'),
+        'write' => $second->set('resolution', 'newer'),
+        default => throw new RuntimeException('Unknown fixture mutation.'),
+    };
+    expect($changed)->toBeTrue();
+    $resolver->resume();
+
+    expect($resolver->getReturn())->toBe('older')
+        ->and($second->get('resolution'))->toBe($mutation === 'write' ? 'newer' : null);
+})->with(['delete', 'clear', 'tag', 'write']);
+
+test('SQLite fenced resolve can repopulate a tag-invalidated row', function () use (&$nodeFixtureConfig): void {
+    $first = NodeCache::create($nodeFixtureConfig);
+    $second = NodeCache::create($nodeFixtureConfig);
+    expect($first->rememberFenced('resolution', static fn (): string => 'original', tags: ['group']))->toBe('original')
+        ->and($second->invalidateTag('group'))->toBeTrue()
+        ->and($first->rememberFenced('resolution', static fn (): string => 'refreshed', tags: ['group']))->toBe('refreshed')
+        ->and($second->get('resolution'))->toBe('refreshed');
+});
+
+test('SQLite passes an expired reservation to a peer and the old owner cannot remove the new value', function () use (&$nodeFixtureConfig): void {
+    $first = NodeCache::create($nodeFixtureConfig);
+    $second = NodeCache::create($nodeFixtureConfig);
+    $resolver = new \Fiber(static fn (): mixed => $first->rememberFenced('resolution', static function (): string {
+        \Fiber::suspend();
+
+        return 'older';
+    }));
+    $resolver->start();
+
+    $fixture = NodeSqliteConnection::create($nodeFixtureConfig);
+    $fixture->exec("UPDATE cachelayer_node_entries SET expires_at = 1 WHERE cache_key = 'd:resolution'");
+    expect($second->rememberFenced('resolution', static fn (): string => 'new owner'))->toBe('new owner');
+    $resolver->resume();
+
+    expect($resolver->getReturn())->toBe('older')->and($first->get('resolution'))->toBe('new owner');
+});
+
+test('SQLite writes bind their own key after application serialization resumes', function () use (&$nodeFixtureFile): void {
+    $config = new NodeCacheConfig($nodeFixtureFile, 'serialize-writes', apcuEnabled: false, options: new CacheOptions(allowObjects: true));
+    $cache = NodeCache::create($config);
+    $writer = new \Fiber(static fn (): bool => $cache->set('first', new PausingArrayCacheValue()));
+    $writer->start();
+    expect($writer->isSuspended())->toBeTrue()->and($cache->set('second', 'second'))->toBeTrue();
+    $writer->resume();
+
+    expect($writer->getReturn())->toBeTrue()
+        ->and($cache->get('second'))->toBe('second');
 });

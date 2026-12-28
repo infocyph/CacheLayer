@@ -166,11 +166,11 @@ the smoothed duration of successful resolver calls. The estimate stays on
 that policy instance. Use separate instances for workloads with materially
 different resolver costs.
 
-Fenced resolution in an array cache
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Fenced resolution
+~~~~~~~~~~~~~~~~~
 
-Use ``rememberFenced()`` on an array cache without entry or byte eviction
-when concurrent Fibers share that adapter instance.
+Use ``rememberFenced()`` on a non-evicting array cache shared by Fibers or
+on Node Cache with APCu disabled and a shared local SQLite file.
 
 .. code-block:: php
 
@@ -181,16 +181,19 @@ when concurrent Fibers share that adapter instance.
        tags: ['reports'],
    );
 
-Publication requires the original reservation, its live monotonic lease, and
+Publication requires the original reservation, its live lease, and
 the captured tag generations. Deleting the key, clearing the cache, or
 writing a newer value prevents an older resolver from saving its result.
 The older caller still receives the value it computed.
 
-An active reservation for the key or the 128-resolver limit raises
-``CacheBackendException`` without running another resolver. Reservations use
-``rememberLockLeaseSeconds`` and release when the call exits. The guarantee
-covers one array adapter instance. Other adapters and eviction-enabled array
-caches reject this method.
+An active reservation for the key or the 128-resolver limit per adapter
+raises ``CacheBackendException`` before another resolver starts.
+Reservations use ``rememberLockLeaseSeconds`` and release when the call exits.
+Array leases use a process-local monotonic clock. SQLite leases use local
+wall-clock time and cover distinct connections to the same file and namespace.
+SQLite keeps the reservation in the entry's existing row, so successful
+deletes, clears, and writes revoke it across processes. Expired SQLite
+reservations can be reclaimed on the next resolution or pruned by maintenance.
 
 Atomic coordination capability
 ------------------------------

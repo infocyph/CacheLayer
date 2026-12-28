@@ -350,10 +350,10 @@ Use a key when one cached representation changed:
    $runtime->invalidateKey('product.42');
 
 This deletes ``product.42`` locally and publishes a key event for other nodes.
-Deletion cannot fence a resolver that was already reading older source data.
-For mutable read-through data where ordering matters, also tag the record and
-invalidate that tag; the generation check prevents an in-flight old result
-from being stored as current.
+With SQLite-only Node caches, ``rememberFenced()`` guards publication
+against an invalidation already applied on that node. Each remote node
+applies its own event when its consumer reaches it. Use tags to invalidate
+groups of related keys.
 
 Tag invalidation
 ~~~~~~~~~~~~~~~~

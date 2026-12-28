@@ -337,11 +337,12 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         }
 
         try {
+            $payload = $this->encodeItem($item, $expiration['expiresAt']);
             $this->upsertStatement->bindValue(':namespace', $this->namespace, PDO::PARAM_STR);
             $this->upsertStatement->bindValue(':cache_key', $this->mapData($item->getKey()), PDO::PARAM_STR);
             $this->upsertStatement->bindValue(
                 ':payload',
-                $this->encodeItem($item, $expiration['expiresAt']),
+                $payload,
                 PDO::PARAM_LOB,
             );
             $this->upsertStatement->bindValue(

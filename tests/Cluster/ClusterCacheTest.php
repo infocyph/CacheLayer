@@ -116,6 +116,24 @@ test('cluster key, tag, and namespace invalidations are replayed to another node
         ->and($clusterFixture->nodeB->cache()->get('settings'))->toBeNull();
 });
 
+test('consumed invalidation revokes a resolver already running on the receiving node', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $cache = $clusterFixture->nodeB->cache();
+    $resolver = new Fiber(static fn (): mixed => $cache->rememberFenced('product.44', static function (): string {
+        Fiber::suspend();
+
+        return 'older';
+    }));
+    $resolver->start();
+    $clusterFixture->nodeA->invalidateKey('product.44');
+    expect($clusterFixture->nodeB->consume())->toBe(1);
+    $resolver->resume();
+
+    expect($resolver->getReturn())->toBe('older')->and($cache->has('product.44'))->toBeFalse();
+});
+
 test('recovery clears a local node when its cursor predates retained events', function () use (&$clusterFixture): void {
     if ($clusterFixture === null) {
         throw new \RuntimeException('Integration fixture setup did not run.');
