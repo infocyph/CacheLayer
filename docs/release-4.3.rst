@@ -43,6 +43,8 @@ Upgrading from 4.2
   The host still supplies the execution context and owns the worker lifecycle.
 * For a rolling integrity-key rotation, deploy readers that accept both keys
   before switching writers. See :doc:`security` for configuration order.
+* Redis and Valkey DSNs now reject query options, fragments, and credentials
+  without a password. Inject a configured client for TLS and socket options.
 * Existing entries keep their persisted format. The new freshness policies
   derive their deadlines from the stored expiration.
 * PHP 8.6 native CQL qualification builds the pinned upstream Scylla driver

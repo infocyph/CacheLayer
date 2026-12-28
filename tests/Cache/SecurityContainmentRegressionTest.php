@@ -95,6 +95,49 @@ test('filesystem adapters reject a symlinked namespace root', function () {
     }
 });
 
+test('file cache reads reject linked data and tag metadata', function (): void {
+    foreach (['file' => '.cache', 'phpFiles' => '.php'] as $factory => $suffix) {
+        $base = sys_get_temp_dir() . '/cachelayer-leaf-' . bin2hex(random_bytes(4));
+        $strict = Cache::$factory('leaf', $base, new CacheOptions(failOpen: false));
+        $open = Cache::$factory('leaf', $base, new CacheOptions(failOpen: true));
+        $root = $base . '/cache_leaf';
+
+        try {
+            expect($strict->setTagged('entry', 'cached', ['group']))->toBeTrue();
+            foreach ([
+                $root . '/data/' . hash('xxh128', 'entry') . $suffix,
+                $root . '/meta/' . hash('xxh128', 'group') . '.generation',
+            ] as $leaf) {
+                $saved = $leaf . '.regular';
+                expect(rename($leaf, $saved))->toBeTrue();
+                try {
+                    expect(symlink($saved, $leaf))->toBeTrue()
+                        ->and(fn(): mixed => $strict->get('entry'))->toThrow(\Infocyph\CacheLayer\Exceptions\CacheBackendException::class)
+                        ->and($open->get('entry', 'fallback'))->toBe('fallback');
+                } finally {
+                    if (is_link($leaf)) {
+                        unlink($leaf);
+                    }
+                    rename($saved, $leaf);
+                }
+            }
+            expect($strict->get('entry'))->toBe('cached');
+        } finally {
+            $files = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST,
+            );
+            foreach ($files as $file) {
+                if (!$file instanceof \SplFileInfo) {
+                    throw new \UnexpectedValueException('Unexpected filesystem iterator entry.');
+                }
+                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+            rmdir($base);
+        }
+    }
+});
+
 test('Redis DSN errors never echo credentials', function () {
     $secret = 'audit-password';
     $dsn = 'redis://user:' . $secret . '@localhost/not-a-database';

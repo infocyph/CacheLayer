@@ -96,7 +96,8 @@ compression, or accepted signing keys does not rewrite stored records.
 ``phpFiles`` keeps executable ``.php`` cache files for performance, so strict
 directory controls are required. Runtime checks now reject:
 
-* symlinked cache directories, namespace roots, ancestors, and lock paths
+* symlinked cache directories, namespace roots, ancestors, lock paths, data
+  files, and tag generation files
 * world-writable cache directories
 
 The adapter executes the cache PHP file to obtain its encoded payload before
@@ -154,8 +155,11 @@ application-owned directories.
 ~~~~~~~~~~~~~~~~~~~
 
 Redis/Valkey connections created from a DSN use bounded one-second connect and
-read timeouts. Inject a preconfigured client when an application needs
-different timeout, TLS, retry, or socket-context settings.
+read timeouts. DSNs accept ``redis://`` and ``valkey://``. They reject query
+options, fragments, and user information without a nonempty password. Inject
+a preconfigured client when an application needs TLS, different timeouts,
+retry settings, or a custom socket context. Configure certificate validation
+on that client.
 
 Recommended Production Profile
 ------------------------------

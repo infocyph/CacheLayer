@@ -81,11 +81,16 @@ final class RedisConnection
      * @param array $parts The parsed DSN parts.
      * @phpstan-param array<string, int|string> $parts
      * @phpstan-return string|array{string, string}|null
+     * @throws InvalidArgumentException
      */
     private static function parseCredentials(#[\SensitiveParameter] array $parts): string|array|null
     {
         $pass = $parts['pass'] ?? null;
         if (!is_string($pass) || $pass === '') {
+            if (isset($parts['user']) || isset($parts['pass'])) {
+                throw new InvalidArgumentException('Invalid Redis-compatible DSN.');
+            }
+
             return null;
         }
 
@@ -135,6 +140,8 @@ final class RedisConnection
             || !in_array($scheme, ['redis', 'valkey'], true)
             || !is_string($host)
             || $host === ''
+            || isset($parts['query'])
+            || isset($parts['fragment'])
         ) {
             throw new InvalidArgumentException('Invalid Redis-compatible DSN.');
         }

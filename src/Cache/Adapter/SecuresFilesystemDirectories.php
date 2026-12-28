@@ -22,6 +22,14 @@ trait SecuresFilesystemDirectories
         }
     }
 
+    /** @throws RuntimeException */
+    protected function assertRegularCacheFilePath(string $path): void
+    {
+        if (is_link($path)) {
+            throw new RuntimeException('Cache data and metadata must not be symlinks.');
+        }
+    }
+
     /**
      * @throws RuntimeException
      */
@@ -82,6 +90,14 @@ trait SecuresFilesystemDirectories
         } finally {
             restore_error_handler();
         }
+    }
+
+    /** @throws RuntimeException */
+    protected function readRegularCacheFile(string $path): string|false
+    {
+        $this->assertRegularCacheFilePath($path);
+
+        return is_file($path) ? file_get_contents($path) : false;
     }
 
     /** @param (Closure(string): void)|null $beforeDelete */

@@ -139,6 +139,10 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         return $ok;
     }
 
+    /**
+     * @throws RuntimeException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -161,7 +165,7 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         $generations = [];
         foreach ($tags as $tag) {
             $path = $this->metadataFileFor($tag);
-            $value = is_file($path) ? file_get_contents($path) : false;
+            $value = $this->readRegularCacheFile($path);
             if (!self::isGeneration($value)) {
                 $value = self::newGeneration();
                 if (!$this->atomicReplace($path, $value)) {
@@ -174,6 +178,10 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         return $generations;
     }
 
+    /**
+     * @throws RuntimeException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {
@@ -184,6 +192,7 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws RuntimeException
      */
     #[\Override]
     public function multiFetch(array $keys): array
@@ -364,10 +373,11 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         return true;
     }
 
+    /** @throws RuntimeException */
     private function readLiveRecordUnlocked(string $key): ?CacheRecord
     {
         $file = $this->fileFor($key);
-        $raw = is_file($file) ? file_get_contents($file) : false;
+        $raw = $this->readRegularCacheFile($file);
         $record = is_string($raw) ? $this->decodeRecordFromBlob($raw, $key) : null;
         if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record)) {
             return null;
@@ -376,13 +386,12 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         return $record;
     }
 
+    /** @throws RuntimeException */
     private function recordTagsAreCurrent(CacheRecord $record): bool
     {
         foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            $current = is_file($this->metadataFileFor($tag))
-                ? file_get_contents($this->metadataFileFor($tag))
-                : false;
+            $path = $this->metadataFileFor((string) $tag);
+            $current = $this->readRegularCacheFile($path);
             if (!is_string($current) || strtolower($current) !== $generation) {
                 return false;
             }
