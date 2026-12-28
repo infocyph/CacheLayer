@@ -378,7 +378,11 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
     {
         $file = $this->fileFor($key);
         $raw = $this->readRegularCacheFile($file);
-        $record = is_string($raw) ? $this->decodeRecordFromBlob($raw, $key) : null;
+        if ($raw === false) {
+            return null;
+        }
+
+        $record = $this->requiresValidRecords ? $this->decodeStateRecord($raw, $key) : $this->decodeRecordFromBlob($raw, $key);
         if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record)) {
             return null;
         }

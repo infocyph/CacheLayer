@@ -188,12 +188,15 @@ or an eventually consistent cache for monotonic authentication state. The
 capability API exposes CacheLayer's effective local policy; deployment topology
 such as replica routing remains the application's responsibility.
 
-Standalone Redis and Valkey caches configured with both payload integrity and
-``failOpen: false`` report a rejected stored record as a backend error. A genuine
-miss or a valid expired entry still uses ordinary miss semantics. Conditional
-claims do not replace a rejected record, and atomic consumption verifies the
-record before deleting it. If another writer changes the record during
-consumption, the operation reports a backend error and preserves the replacement.
+Array, file, PHP-file, PDO, Node SQLite, standalone Redis, and Valkey caches
+configured with both payload integrity and ``failOpen: false`` report a rejected
+stored record as a backend error. Genuine misses and valid expired entries use
+ordinary miss semantics. Conditional claims preserve a rejected record, and
+atomic consumption verifies the record before deleting it. A live Node SQLite
+resolver reservation also rejects strict signed reads and conditional mutations
+until publication or removal. On standalone Redis and Valkey, if another writer
+changes the record during consumption, the operation reports a backend error and
+preserves the replacement.
 An explicit overwrite or delete can remove a rejected record during recovery.
 
 Backend-Specific Notes

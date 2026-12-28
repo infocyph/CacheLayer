@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Node\Adapter;
 
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Infocyph\CacheLayer\Cache\Adapter\AtomicCachePoolInterface;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\Adapter\TagGenerationCacheInterface;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Exception\NodeCacheStorageException;
 use PDO;
 use PDOException;
@@ -149,6 +151,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     }
 
     /**
+     * @throws CacheBackendException
      * @throws NodeCacheStorageException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
@@ -167,11 +170,11 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
             throw $this->storageException("Unable to read node SQLite cache key '{$key}'.", $exception);
         }
 
-        if (!is_array($row) || !is_string($row['payload'] ?? null)) {
+        if (!is_array($row)) {
             return $this->genericMiss($key);
         }
 
-        $record = $this->decodeRecordFromBlob($row['payload'], $key);
+        $record = $this->decodeStateRecord(AdapterValueNormalizer::nullableString($row['payload'] ?? null) ?? false, $key);
         if ($record === null) {
             return $this->genericMiss($key);
         }
@@ -209,6 +212,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     }
 
     /**
+     * @throws CacheBackendException
      * @throws NodeCacheStorageException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
@@ -222,6 +226,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     #[\Override]
@@ -242,19 +247,19 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         /** @var list<array<string, mixed>> $records */
         $records = $statement->fetchAll(PDO::FETCH_ASSOC);
         foreach ($records as $row) {
-            if (is_string($row['cache_key'] ?? null) && is_string($row['payload'] ?? null)) {
-                $rows[$row['cache_key']] = $row['payload'];
+            if (is_string($row['cache_key'] ?? null)) {
+                $rows[$row['cache_key']] = AdapterValueNormalizer::nullableString($row['payload'] ?? null) ?? false;
             }
         }
         $items = [];
         foreach ($keys as $key) {
             $payload = $rows[$this->mapData($key)] ?? null;
-            if (!is_string($payload)) {
+            if ($payload === null) {
                 $items[$key] = $this->genericMiss($key);
 
                 continue;
             }
-            $record = $this->decodeRecordFromBlob($payload, $key);
+            $record = $this->decodeStateRecord($payload, $key);
             if ($record === null) {
                 $items[$key] = $this->genericMiss($key);
 

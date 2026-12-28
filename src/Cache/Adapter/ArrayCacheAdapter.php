@@ -91,6 +91,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     }
 
     /**
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     #[\Override]
@@ -190,6 +191,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return true;
     }
 
+    /**
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -201,7 +206,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $mapped = $this->map($key);
         $blob = $this->store[$mapped] ?? null;
         if (is_string($blob)) {
-            $record = $this->decodeRecordFromBlob($blob, $key);
+            $record = $this->decodeStateRecord($blob, $key);
             if ($record instanceof CacheRecord) {
                 return $this->genericItemFromRecord($key, $record);
             }
@@ -232,6 +237,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $generations;
     }
 
+    /**
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {
@@ -242,6 +251,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
+     * @throws CacheBackendException
      * @throws \Psr\Cache\InvalidArgumentException
      */
     #[\Override]
@@ -425,6 +435,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $expiration['ttl'] !== null && $expiration['ttl'] <= 0 ? false : $expiration['expiresAt'];
     }
 
+    /** @throws CacheBackendException */
     private function atomicRecord(string $key, string $mapped): ?CacheRecord
     {
         $blob = $this->store[$mapped] ?? null;
@@ -432,7 +443,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             return null;
         }
 
-        $record = $this->decodeRecordFromBlob($blob, $key);
+        $record = $this->decodeStateRecord($blob, $key);
         if ($this->codecCanYield && !$this->hasSameEntry($mapped, $blob)) {
             return null;
         }

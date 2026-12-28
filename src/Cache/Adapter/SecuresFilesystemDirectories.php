@@ -97,7 +97,16 @@ trait SecuresFilesystemDirectories
     {
         $this->assertRegularCacheFilePath($path);
 
-        return is_file($path) ? file_get_contents($path) : false;
+        if (!is_file($path)) {
+            return false;
+        }
+
+        $bytes = file_get_contents($path);
+        if ($bytes === false && $this->requiresValidRecords) {
+            throw new RuntimeException('Unable to read the stored cache file.');
+        }
+
+        return $bytes;
     }
 
     /** @param (Closure(string): void)|null $beforeDelete */

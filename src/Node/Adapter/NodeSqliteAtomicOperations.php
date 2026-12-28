@@ -161,9 +161,11 @@ trait NodeSqliteAtomicOperations
             [':namespace' => $this->namespace, ':key' => $mapped],
         )->fetchColumn());
         if ($previous !== null) {
-            $record = $this->decodeRecordFromBlob($previous, $key);
-            if (str_starts_with($previous, self::FENCE_PREFIX)
-                || ($record !== null && $this->atomicTagsCurrent($record->tags))) {
+            if (str_starts_with($previous, self::FENCE_PREFIX)) {
+                throw new CacheBackendException('A node cache resolver cannot reserve publication for this key.');
+            }
+            $record = $this->decodeStateRecord($previous, $key);
+            if ($record !== null && $this->atomicTagsCurrent($record->tags)) {
                 throw new CacheBackendException('A node cache resolver cannot reserve publication for this key.');
             }
         }

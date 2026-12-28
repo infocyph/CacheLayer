@@ -3,14 +3,17 @@
 declare(strict_types=1);
 
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
+use Infocyph\CacheLayer\Cache\Adapter\PdoCacheAdapter;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 
-test('signed payloads are bound to their logical cache key', function () {
+test('signed payloads are bound to their logical cache key', function (bool $failOpen): void {
     $adapter = new ArrayCacheAdapter('tenant');
     $cache = new Cache(
         $adapter,
-        options: new CacheOptions(integrityKey: random_bytes(32)),
+        options: new CacheOptions(integrityKey: random_bytes(32), failOpen: $failOpen),
         namespace: 'tenant',
     );
     expect($cache->set('alice', ['role' => 'admin']))->toBeTrue();
@@ -23,9 +26,65 @@ test('signed payloads are bound to their logical cache key', function () {
     $records['tenant:d:bob'] = $records['tenant:d:alice'];
     $store->setValue($adapter, $records);
 
-    expect($cache->get('bob', 'missing'))->toBe('missing')
-        ->and($adapter->hasItem('bob'))->toBeFalse();
-});
+    if ($failOpen) {
+        expect($cache->get('bob', 'missing'))->toBe('missing')
+            ->and($adapter->hasItem('bob'))->toBeFalse();
+
+        return;
+    }
+
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Array atomic capability.');
+    expect($cache->get('absent', 'missing'))->toBe('missing')
+        ->and(fn(): mixed => $cache->get('bob'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $cache->getMultiple(['absent', 'bob']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('bob', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $atomic->getAndDelete('bob'))->toThrow(CacheBackendException::class)
+        ->and($store->getValue($adapter))->toBe($records)
+        ->and($cache->delete('bob'))->toBeTrue()
+        ->and($atomic->setIfAbsent('bob', null))->toBeTrue()
+        ->and($atomic->getAndDelete('bob', 'missing'))->toBeNull();
+})->with([true, false]);
+
+test('strict signed SQL cache preserves rejected rows', function (bool $node): void {
+    $connection = new PDO('sqlite::memory:');
+    $adapter = static fn(): PdoCacheAdapter|NodeSqliteCacheAdapter => $node
+        ? new NodeSqliteCacheAdapter($connection, 'signed-sql')
+        : new PdoCacheAdapter('signed-sql', pdo: $connection);
+    $legacy = new Cache($adapter(), namespace: 'signed-sql');
+    $strict = new Cache(
+        $adapter(),
+        options: new CacheOptions(integrityKey: random_bytes(32), failOpen: false),
+        namespace: 'signed-sql',
+    );
+    $atomic = $strict->atomic() ?? throw new RuntimeException('Expected SQL atomic capability.');
+
+    expect($legacy->set('legacy', 'unsigned'))->toBeTrue()
+        ->and($strict->get('absent', 'missing'))->toBe('missing')
+        ->and(fn(): mixed => $strict->get('legacy'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['absent', 'legacy']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('legacy', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->compareAndSet('legacy', 'unsigned', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $atomic->getAndDelete('legacy'))->toThrow(CacheBackendException::class)
+        ->and($legacy->get('legacy'))->toBe('unsigned')
+        ->and($strict->set('legacy', null))->toBeTrue()
+        ->and($atomic->getAndDelete('legacy', 'missing'))->toBeNull()
+        ->and($atomic->getAndDelete('legacy', 'missing'))->toBe('missing');
+
+    if ($node) {
+        $resolver = new Fiber(static fn(): mixed => $strict->rememberFenced('resolving', static function (): string {
+            Fiber::suspend();
+
+            return 'published';
+        }));
+        $resolver->start();
+        try {
+            expect(fn(): mixed => $atomic->getAndDelete('resolving'))->toThrow(CacheBackendException::class);
+        } finally {
+            $resolver->resume();
+        }
+        expect($strict->get('resolving'))->toBe('published');
+    }
+})->with(['PDO SQLite' => false, 'Node SQLite' => true]);
 
 test('signed payloads are bound to their logical cache namespace', function () {
     $options = new CacheOptions(integrityKey: random_bytes(32));

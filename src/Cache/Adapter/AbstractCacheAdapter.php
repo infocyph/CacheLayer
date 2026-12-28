@@ -8,6 +8,7 @@ use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Throwable;
@@ -16,6 +17,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 {
     /** @var array<string, CacheItemInterface> */
     protected array $deferred = [];
+
+    protected bool $requiresValidRecords = false;
 
     private ?CachePayloadCodec $codec = null;
 
@@ -113,6 +116,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     {
         $this->assertOptionsCompatible($options);
         $this->options ??= $options;
+        $this->requiresValidRecords = !$options->failOpen && $options->integrityKey !== null;
     }
 
     /**
@@ -254,13 +258,15 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
             : null;
     }
 
-    /** @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException */
-    protected function decodeRequiredRecord(string $blob, ?string $key = null): ?CacheRecord
+    /** @throws CacheBackendException */
+    protected function decodeStateRecord(string|false $blob, ?string $key = null): ?CacheRecord
     {
-        $record = $this->payloadCodec()->decode($blob, $this->storageIdentity, $key)
-            ?? throw new \Infocyph\CacheLayer\Exceptions\CacheBackendException('The stored cache record was rejected.');
+        $record = $blob === false ? null : $this->payloadCodec()->decode($blob, $this->storageIdentity, $key);
+        if ($record === null && $this->requiresValidRecords) {
+            throw new CacheBackendException('The stored cache record was rejected.');
+        }
 
-        return CachePayloadCodec::isExpired($record->expiresAt) ? null : $record;
+        return $record !== null && !CachePayloadCodec::isExpired($record->expiresAt) ? $record : null;
     }
 
     /**

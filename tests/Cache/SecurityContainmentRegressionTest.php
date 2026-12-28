@@ -13,6 +13,7 @@ use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Lock\FileLockProvider;
 use Infocyph\CacheLayer\Cache\Tiering\TieredPoolFactory;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
 use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
@@ -95,7 +96,7 @@ test('filesystem adapters reject a symlinked namespace root', function () {
     }
 });
 
-test('file cache reads reject linked data and tag metadata', function (): void {
+test('file cache reads reject linked data, linked tags, and unsigned state in strict mode', function (): void {
     foreach (['file' => '.cache', 'phpFiles' => '.php'] as $factory => $suffix) {
         $base = sys_get_temp_dir() . '/cachelayer-leaf-' . bin2hex(random_bytes(4));
         $strict = Cache::$factory('leaf', $base, new CacheOptions(failOpen: false));
@@ -110,9 +111,10 @@ test('file cache reads reject linked data and tag metadata', function (): void {
             ] as $leaf) {
                 $saved = $leaf . '.regular';
                 expect(rename($leaf, $saved))->toBeTrue();
+
                 try {
                     expect(symlink($saved, $leaf))->toBeTrue()
-                        ->and(fn(): mixed => $strict->get('entry'))->toThrow(\Infocyph\CacheLayer\Exceptions\CacheBackendException::class)
+                        ->and(fn(): mixed => $strict->get('entry'))->toThrow(CacheBackendException::class)
                         ->and($open->get('entry', 'fallback'))->toBe('fallback');
                 } finally {
                     if (is_link($leaf)) {
@@ -122,6 +124,18 @@ test('file cache reads reject linked data and tag metadata', function (): void {
                 }
             }
             expect($strict->get('entry'))->toBe('cached');
+
+            $signed = Cache::$factory('leaf', $base, new CacheOptions(integrityKey: random_bytes(32), failOpen: false));
+            $atomic = $signed->atomic() ?? throw new RuntimeException('Expected filesystem atomic capability.');
+            expect($signed->get('absent', 'missing'))->toBe('missing')
+                ->and(fn(): mixed => $signed->get('entry'))->toThrow(CacheBackendException::class)
+                ->and(fn(): iterable => $signed->getMultiple(['absent', 'entry']))->toThrow(CacheBackendException::class)
+                ->and(fn(): bool => $atomic->setIfAbsent('entry', 'replacement'))->toThrow(CacheBackendException::class)
+                ->and(fn(): bool => $atomic->compareAndSet('entry', 'cached', 'replacement'))->toThrow(CacheBackendException::class)
+                ->and(fn(): mixed => $atomic->getAndDelete('entry'))->toThrow(CacheBackendException::class)
+                ->and($open->get('entry'))->toBe('cached')
+                ->and($signed->set('entry', null))->toBeTrue()
+                ->and($atomic->getAndDelete('entry', 'missing'))->toBeNull();
         } finally {
             $files = new RecursiveIteratorIterator(
                 new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS),

@@ -142,7 +142,7 @@ LUA;
     {
         $this->discardDeferredKey($key);
 
-        if ($this->requiresValidRecords()) {
+        if ($this->requiresValidRecords) {
             return $this->consumeRequiredRecord($key);
         }
 
@@ -266,7 +266,7 @@ LUA;
     {
         $mapped = $this->map($key);
         $raw = AdapterValueNormalizer::nullableString(
-            $this->requiresValidRecords() ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped),
+            $this->requiresValidRecords ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped),
         );
         if ($raw !== null) {
             $record = $this->decodeRecordFromBlob($raw, $key);
@@ -334,7 +334,7 @@ LUA;
 
         $prefixed = array_map($this->map(...), $keys);
         $rawVals = AdapterValueNormalizer::requireBatch(
-            $this->requiresValidRecords()
+            $this->requiresValidRecords
                 ? $this->redis->eval(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $prefixed, count($prefixed))
                 : $this->redis->mget($prefixed),
             count($keys),
@@ -454,9 +454,7 @@ LUA;
     #[\Override]
     protected function decodeRecordFromBlob(string $blob, ?string $key = null): ?CacheRecord
     {
-        return $this->requiresValidRecords()
-            ? $this->decodeRequiredRecord($blob, $key)
-            : parent::decodeRecordFromBlob($blob, $key);
+        return $this->decodeStateRecord($blob, $key);
     }
 
     private static function deleteSucceeded(mixed $result): bool
@@ -488,7 +486,7 @@ LUA;
             return $this->genericMiss($key);
         }
 
-        $record = $this->decodeRequiredRecord($raw, $key);
+        $record = $this->decodeStateRecord($raw, $key);
         if (!$record instanceof CacheRecord) {
             return $this->genericMiss($key);
         }
@@ -575,12 +573,5 @@ LUA;
         }
 
         return true;
-    }
-
-    private function requiresValidRecords(): bool
-    {
-        $options = $this->options();
-
-        return !$options->failOpen && $options->integrityKey !== null;
     }
 }

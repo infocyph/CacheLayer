@@ -6,6 +6,8 @@ namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Support\FilesystemTrust;
 use PDO;
 use PDOException;
@@ -135,6 +137,10 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
         return $this->pdo;
     }
 
+    /**
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -166,6 +172,10 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
         );
     }
 
+    /**
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {
@@ -175,6 +185,8 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     /**
      * @param list<string> $keys
      * @return array<string, CacheItem>
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
      */
     #[\Override]
     public function multiFetch(array $keys): array
@@ -367,6 +379,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     /**
      * @param list<string> $keys
      * @return array<string, array{payload:string, expires:int|null}>
+     * @throws CacheBackendException
      */
     private function fetchRows(string $kind, array $keys): array
     {
@@ -386,14 +399,13 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
         return $rows;
     }
 
-    /** @param array{payload:string, expires:int|null} $row */
+    /**
+     * @param array{payload:string, expires:int|null} $row
+     * @throws CacheBackendException
+     */
     private function hydrate(string $key, array $row): ?CacheItem
     {
-        if (CachePayloadCodec::isExpired($row['expires'])) {
-            return null;
-        }
-
-        $record = $this->decodeRecordFromBlob($row['payload'], $key);
+        $record = $this->recordFromRow($key, $row);
 
         return $record === null ? null : $this->genericItemFromRecord($key, $record);
     }
@@ -401,6 +413,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     /**
      * @param array<mixed> $records
      * @return array<string, array{payload:string, expires:int|null}>
+     * @throws CacheBackendException
      */
     private function normalizeRows(array $records): array
     {
@@ -409,8 +422,8 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
             if (!is_array($row) || !is_string($row['cache_key'] ?? null)) {
                 continue;
             }
-            $payload = AdapterValueNormalizer::pdoPayload($row['payload'] ?? null);
-            if (!is_string($payload)) {
+            $payload = $this->readPayload($row['payload'] ?? null);
+            if ($payload === null) {
                 continue;
             }
             $rows[$row['cache_key']] = [
@@ -420,6 +433,17 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
         }
 
         return $rows;
+    }
+
+    /** @throws CacheBackendException */
+    private function readPayload(mixed $value): ?string
+    {
+        $payload = AdapterValueNormalizer::pdoPayload($value);
+        if ($payload === null && $this->requiresValidRecords) {
+            throw new CacheBackendException('The database returned an invalid cache payload.');
+        }
+
+        return $payload;
     }
 
     /**
