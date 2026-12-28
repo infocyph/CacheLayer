@@ -8,21 +8,30 @@ use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Psr\Cache\CacheItemInterface;
 
+/**
+ * @phpstan-type FencedReservation array{owner: object, deadline: float, tags: array<int|string, string>}
+ * @psalm-type FencedReservation = array{owner: object, deadline: float, tags: array<int|string, string>}
+ */
 final class ArrayCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomicCachePoolInterface, TagGenerationCacheInterface
 {
+    private const int MAX_ACTIVE_RESOLVERS = 128;
+
     private readonly bool $evictsEntries;
 
     private readonly string $ns;
+
+    private int $activeResolvers = 0;
 
     private bool $codecCanYield = false;
 
     /** @var array<int|string, string> */
     private array $metadata = [];
 
-    /** @var array<string, string> */
+    /** @var array<string, string|FencedReservation> */
     private array $store = [];
 
     private int $storedBytes = 0;
@@ -56,12 +65,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         mixed $expected,
         CacheItemInterface $replacement,
     ): bool {
-        if (!$this->supportsAtomicCache() || !$this->supportsItem($replacement)) {
-            return false;
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($replacement);
-        if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
+        $expiresAt = $this->atomicExpiry($replacement);
+        if ($expiresAt === false) {
             return false;
         }
 
@@ -72,12 +77,12 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             return false;
         }
 
-        $blob = $this->encodeItem($replacement, $expiration['expiresAt']);
+        $blob = $this->encodeItem($replacement, $expiresAt);
         // A user-defined serialization callback can suspend or reenter the cache.
-        if ($this->codecCanYield && (!$this->hasSameBlob($mapped, $observed)
-            || !$this->recordTagsAreCurrent($record)
+        if ($this->codecCanYield && (!$this->hasSameEntry($mapped, $observed)
+            || !$this->tagsAreCurrent($record->tags)
             || CachePayloadCodec::isExpired($record->expiresAt)
-            || CachePayloadCodec::isExpired($expiration['expiresAt']))) {
+            || CachePayloadCodec::isExpired($expiresAt))) {
             return false;
         }
         $this->store[$mapped] = $blob;
@@ -123,12 +128,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     #[\Override]
     public function atomicSetIfAbsent(CacheItemInterface $item): bool
     {
-        if (!$this->supportsAtomicCache() || !$this->supportsItem($item)) {
-            return false;
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($item);
-        if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
+        $expiresAt = $this->atomicExpiry($item);
+        if ($expiresAt === false) {
             return false;
         }
 
@@ -137,8 +138,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             return false;
         }
 
-        $blob = $this->encodeItem($item, $expiration['expiresAt']);
-        if ($this->codecCanYield && (isset($this->store[$mapped]) || CachePayloadCodec::isExpired($expiration['expiresAt']))) {
+        $blob = $this->encodeItem($item, $expiresAt);
+        if ($this->codecCanYield && (is_string($this->store[$mapped] ?? null) || CachePayloadCodec::isExpired($expiresAt))) {
             return false;
         }
         $this->store[$mapped] = $blob;
@@ -204,7 +205,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             if ($record instanceof CacheRecord) {
                 return $this->genericItemFromRecord($key, $record);
             }
-            if (!$this->codecCanYield || $this->hasSameBlob($mapped, $blob)) {
+            if (!$this->codecCanYield || $this->hasSameEntry($mapped, $blob)) {
                 $this->removeRecord($mapped);
             }
         }
@@ -255,6 +256,30 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     }
 
     /**
+     * @internal
+     * @param FencedReservation $reservation
+     * @throws CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    public function publishFenced(CacheItem $item, array $reservation): void
+    {
+        $mapped = $this->map($item->getKey());
+        if (!$this->ownsFencedReservation($mapped, $reservation)) {
+            return;
+        }
+
+        $expiresAt = $item->expirationTimestamp();
+        $blob = $this->encodeItem($item, $expiresAt);
+        if ($this->ownsFencedReservation($mapped, $reservation)
+            && !CachePayloadCodec::isExpired($expiresAt)
+            && $this->deferredRead($item->getKey())?->isHit() !== true
+            && $this->tagsAreCurrent($reservation['tags'])) {
+            $this->store[$mapped] = $blob;
+        }
+    }
+
+    /**
      * @param list<string> $tags
      * @return array<int|string, string>
      */
@@ -262,6 +287,55 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     public function readTagGenerations(array $tags): array
     {
         return array_intersect_key($this->metadata, array_fill_keys($tags, true));
+    }
+
+    /**
+     * @internal
+     * @param FencedReservation $reservation
+     */
+    public function releaseFenced(string $key, array $reservation): void
+    {
+        $mapped = $this->map($key);
+        if ($this->hasSameEntry($mapped, $reservation)) {
+            unset($this->store[$mapped]);
+        }
+        --$this->activeResolvers;
+    }
+
+    /**
+     * @internal Uses the physical entry as the reservation. Removal or replacement revokes it.
+     * @param list<string> $tags
+     * @return FencedReservation
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
+    public function reserveFenced(string $key, array $tags): array
+    {
+        if ($this->evictsEntries) {
+            throw new CacheInvalidArgumentException('Fenced resolution requires an array cache without entry eviction.');
+        }
+        $mapped = $this->map($key);
+        $this->atomicRecord($key, $mapped);
+        $current = $this->store[$mapped] ?? null;
+        if (is_string($current)
+            || (is_array($current) && $this->ownsFencedReservation($mapped, $current))
+            || $this->activeResolvers >= self::MAX_ACTIVE_RESOLVERS) {
+            throw new CacheBackendException('A cache resolver cannot reserve publication for this key.');
+        }
+
+        $generations = $this->getTagGenerations($tags);
+        if (count($generations) !== count($tags)) {
+            throw new CacheBackendException('A cache resolver cannot reserve all of its tag generations.');
+        }
+        $reservation = [
+            'owner' => new \stdClass(),
+            'deadline' => (float) hrtime(true) / 1e9 + $this->options()->rememberLockLeaseSeconds,
+            'tags' => $generations,
+        ];
+        $this->store[$mapped] = $reservation;
+        ++$this->activeResolvers;
+
+        return $reservation;
     }
 
     /** @param list<string> $tags */
@@ -287,30 +361,12 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     #[\Override]
     public function save(CacheItemInterface $item): bool
     {
-        if (!$this->supportsItem($item)) {
-            return false;
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($item);
-        $mapped = $this->map($item->getKey());
-        if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
-            $this->removeRecord($mapped);
-
-            return true;
-        }
-
-        $blob = $this->encodeItem($item, $expiration['expiresAt']);
-        if ($this->evictsEntries) {
-            return $this->storeBounded($mapped, $blob);
-        }
-        $this->store[$mapped] = $blob;
-
-        return true;
+        return $this->supportsItem($item) && $this->persist($item);
     }
 
     /**
      * @param array<string, CacheItemInterface> $items
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Psr\Cache\InvalidArgumentException
      * @throws \InvalidArgumentException
      * @throws \RuntimeException
      */
@@ -321,31 +377,22 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             return false;
         }
 
+        $saved = true;
         foreach ($items as $item) {
-            $expiration = CachePayloadCodec::expirationFromItem($item);
-            $mapped = $this->map($item->getKey());
-            if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
-                $this->removeRecord($mapped);
-
-                continue;
-            }
-
-            $blob = $this->encodeItem($item, $expiration['expiresAt']);
-            if (!$this->evictsEntries) {
-                $this->store[$mapped] = $blob;
-            } elseif (!$this->storeBounded($mapped, $blob)) {
-                return false;
+            $saved = $this->persist($item);
+            if (!$saved) {
+                break;
             }
         }
 
-        return true;
+        return $saved;
     }
 
     /** @param array<int|string, string> $generations */
     #[\Override]
     public function storeTagGenerations(array $generations): bool
     {
-        if ($this->maxTagGenerations !== null && !$this->hasTagCapacity(array_keys($generations))) {
+        if (!$this->hasTagCapacity(array_keys($generations))) {
             return false;
         }
 
@@ -366,6 +413,18 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return !$this->evictsEntries;
     }
 
+    /** @throws CacheInvalidArgumentException */
+    private function atomicExpiry(CacheItemInterface $item): int|false|null
+    {
+        if (!$this->supportsAtomicCache() || !$this->supportsItem($item)) {
+            return false;
+        }
+
+        $expiration = CachePayloadCodec::expirationFromItem($item);
+
+        return $expiration['ttl'] !== null && $expiration['ttl'] <= 0 ? false : $expiration['expiresAt'];
+    }
+
     private function atomicRecord(string $key, string $mapped): ?CacheRecord
     {
         $blob = $this->store[$mapped] ?? null;
@@ -374,10 +433,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
 
         $record = $this->decodeRecordFromBlob($blob, $key);
-        if ($this->codecCanYield && !$this->hasSameBlob($mapped, $blob)) {
+        if ($this->codecCanYield && !$this->hasSameEntry($mapped, $blob)) {
             return null;
         }
-        if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record)) {
+        if (!$record instanceof CacheRecord || !$this->tagsAreCurrent($record->tags)) {
             unset($this->store[$mapped]);
 
             return null;
@@ -386,7 +445,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $record;
     }
 
-    private function hasSameBlob(string $mapped, ?string $expected): bool
+    /** @param string|FencedReservation|null $expected */
+    private function hasSameEntry(string $mapped, string|array|null $expected): bool
     {
         return ($this->store[$mapped] ?? null) === $expected;
     }
@@ -404,22 +464,43 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $this->ns . ':d:' . $key;
     }
 
-    private function recordTagsAreCurrent(CacheRecord $record): bool
+    /**
+     * @param FencedReservation $reservation
+     * @phpstan-impure
+     */
+    private function ownsFencedReservation(string $mapped, array $reservation): bool
     {
-        foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($this->metadata[$tag] ?? null) !== $generation) {
-                return false;
-            }
+        return $this->hasSameEntry($mapped, $reservation) && (float) hrtime(true) / 1e9 < $reservation['deadline'];
+    }
+
+    /**
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    private function persist(CacheItemInterface $item): bool
+    {
+        $expiration = CachePayloadCodec::expirationFromItem($item);
+        $mapped = $this->map($item->getKey());
+        if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
+            $this->removeRecord($mapped);
+
+            return true;
         }
+
+        $blob = $this->encodeItem($item, $expiration['expiresAt']);
+        if ($this->evictsEntries) {
+            return $this->storeBounded($mapped, $blob);
+        }
+        $this->store[$mapped] = $blob;
 
         return true;
     }
 
     private function removeRecord(string $mapped): void
     {
-        if ($this->maxRetainedBytes !== null) {
-            $this->storedBytes -= strlen($this->store[$mapped] ?? '');
+        if ($this->maxRetainedBytes !== null && is_string($blob = $this->store[$mapped] ?? null)) {
+            $this->storedBytes -= strlen($blob);
         }
         unset($this->store[$mapped]);
     }
@@ -444,6 +525,19 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $this->store[$mapped] = $blob;
         if ($this->maxRetainedBytes !== null) {
             $this->storedBytes += $bytes;
+        }
+
+        return true;
+    }
+
+    /** @param array<int|string, string> $tags */
+    private function tagsAreCurrent(array $tags): bool
+    {
+        foreach ($tags as $tag => $generation) {
+            $tag = (string) $tag;
+            if (($this->metadata[$tag] ?? null) !== $generation) {
+                return false;
+            }
         }
 
         return true;

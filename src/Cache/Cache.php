@@ -770,6 +770,52 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
+     * Resolve a miss with publication fenced by the same array adapter's mutations.
+     *
+     * @param callable(): mixed $resolver
+     * @param array<mixed> $tags
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     * @throws \Psr\Cache\InvalidArgumentException
+     */
+    public function rememberFenced(
+        string $key,
+        callable $resolver,
+        mixed $ttl = null,
+        array $tags = [],
+    ): mixed {
+        if (!$this->adapter instanceof Adapter\ArrayCacheAdapter || !$this->adapter->supportsAtomicCache()) {
+            throw new CacheInvalidArgumentException('Fenced resolution requires an array cache without entry eviction.');
+        }
+        CacheInput::key($key);
+        $ttl = CacheInput::ttl($ttl);
+        $tags = CacheInput::tags($tags);
+        $item = $this->getItem($key);
+
+        if ($item->isHit()) {
+            return $item->get();
+        }
+
+        $reservation = $this->adapter->reserveFenced($key, $tags);
+
+        try {
+            $value = $resolver();
+            if ($ttl === null || $ttl > 0) {
+                $ttlSeconds = CacheInput::jitteredTtl($ttl, $this->options->rememberTtlJitterPercent);
+                $record = new CacheItem($this->adapter, $key)->set($value)
+                    ->setTagGenerations($reservation['tags'])->expiresAfter($ttlSeconds);
+                $this->adapter->publishFenced($record, $reservation);
+            }
+
+            return $value;
+        } finally {
+            $this->adapter->releaseFenced($key, $reservation);
+        }
+    }
+
+    /**
      * @throws CacheBackendException
      */
     #[\Override]

@@ -101,6 +101,32 @@ Use ``CacheOptions`` to set ``rememberLockWaitSeconds`` and
 on publication. ``0`` disables jitter and ``null`` preserves the default 8%
 policy with at least one second of jitter range for TTLs above one second.
 
+Fenced resolution in an array cache
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``rememberFenced()`` on an array cache without entry or byte eviction
+when concurrent Fibers share that adapter instance.
+
+.. code-block:: php
+
+   $value = $cache->rememberFenced(
+       'report.summary',
+       $loadSummary,
+       ttl: 300,
+       tags: ['reports'],
+   );
+
+Publication requires the original reservation, its live monotonic lease, and
+the captured tag generations. Deleting the key, clearing the cache, or
+writing a newer value prevents an older resolver from saving its result.
+The older caller still receives the value it computed.
+
+An active reservation for the key or the 128-resolver limit raises
+``CacheBackendException`` without running another resolver. Reservations use
+``rememberLockLeaseSeconds`` and release when the call exits. The guarantee
+covers one array adapter instance. Other adapters and eviction-enabled array
+caches reject this method.
+
 Atomic coordination capability
 ------------------------------
 

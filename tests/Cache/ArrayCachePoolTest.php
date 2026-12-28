@@ -10,6 +10,7 @@ use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
@@ -108,6 +109,117 @@ test('array atomic consume returns persisted state when a new deferred value is 
     expect($reader->getReturn())->toBeInstanceOf(PausingArrayCacheValue::class)
         ->and($cache->commit())->toBeTrue()
         ->and($cache->get('value'))->toBe('pending');
+});
+
+test('fenced array resolution does not republish after invalidation or replacement', function (string $change): void {
+    $adapter = new ArrayCacheAdapter('fenced-resolver');
+    $cache = new Cache($adapter);
+    $other = new Cache($adapter);
+    $resolution = new Fiber(fn(): mixed => $cache->rememberFenced('item', static function (): string {
+        Fiber::suspend();
+
+        return 'resolved-before-change';
+    }, tags: ['group']));
+    $resolution->start();
+    expect($resolution->isSuspended())->toBeTrue();
+    expect(match ($change) {
+        'delete' => $other->delete('item'),
+        'delete-batch' => $adapter->deleteItems(['item']),
+        'clear' => $adapter->clear(),
+        'tag' => $other->invalidateTag('group'),
+        'write' => $other->set('item', 'new'),
+        'deferred' => $other->saveDeferred($adapter->createItem('item')->set('new')),
+        default => false,
+    })->toBeTrue();
+    $resolution->resume();
+    expect($resolution->getReturn())->toBe('resolved-before-change')
+        ->and($cache->get('item'))->toBe(in_array($change, ['write', 'deferred'], true) ? 'new' : null);
+})->with(['delete', 'delete-batch', 'clear', 'tag', 'write', 'deferred']);
+
+test('fenced array resolution keeps a single live owner', function (): void {
+    $cache = Cache::memory('fenced-resolver-owners');
+    $runs = 0;
+    $first = new Fiber(fn(): mixed => $cache->rememberFenced('item', static function (): string {
+        Fiber::suspend();
+
+        return 'former-owner';
+    }));
+    $first->start();
+    expect($first->isSuspended())->toBeTrue()
+        ->and(fn(): mixed => $cache->rememberFenced('item', function () use (&$runs): void {
+            ++$runs;
+        }))->toThrow(CacheBackendException::class);
+    expect($cache->delete('item'))->toBeTrue()
+        ->and($cache->rememberFenced('item', fn(): string => 'current'))->toBe('current');
+    $first->resume();
+
+    expect($first->getReturn())->toBe('former-owner')
+        ->and($cache->get('item'))->toBe('current')
+        ->and($runs)->toBe(0);
+});
+
+test('fenced array resolution discards publication when its lease expires', function (): void {
+    $cache = Cache::memory('fenced-resolver-expiry', new CacheOptions(rememberLockLeaseSeconds: 0.001));
+    $value = $cache->rememberFenced('item', static function (): string {
+        usleep(10_000);
+
+        return 'expired';
+    });
+
+    expect($value)->toBe('expired')
+        ->and($cache->get('item'))->toBeNull();
+});
+
+test('fenced array resolution checks ownership after object encoding resumes', function (): void {
+    $cache = Cache::memory('fenced-resolver-encoding', new CacheOptions(allowObjects: true));
+    $first = new Fiber(fn(): mixed => $cache->rememberFenced('item', fn() => new PausingArrayCacheValue()));
+    $first->start();
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected an atomic array cache.');
+    expect($first->isSuspended())->toBeTrue()
+        ->and($atomic->setIfAbsent('item', 'current'))->toBeTrue();
+    $first->resume();
+
+    expect($first->getReturn())->toBeInstanceOf(PausingArrayCacheValue::class)
+        ->and($cache->get('item'))->toBe('current');
+});
+
+test('fenced array resolution releases a failed resolver and denies unqualified stores', function (): void {
+    $cache = Cache::memory('fenced-resolver-failure');
+    expect(fn(): mixed => $cache->rememberFenced('item', static function (): never {
+        throw new RuntimeException('resolver failure');
+    }))->toThrow(RuntimeException::class, 'resolver failure')
+        ->and($cache->rememberFenced('item', fn(): int => 3))->toBe(3)
+        ->and($cache->get('item'))->toBe(3)
+        ->and(fn(): mixed => Cache::nullStore()->rememberFenced('item', fn(): int => 1))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn(): mixed => Cache::memory(maxEntries: 1)->rememberFenced('item', fn(): int => 1))
+        ->toThrow(CacheInvalidArgumentException::class);
+});
+
+test('fenced array resolution limits active reservations and reuses released capacity', function (): void {
+    $cache = Cache::memory('fenced-resolver-capacity');
+    $active = [];
+    try {
+        foreach (range(1, 128) as $index) {
+            $fiber = new Fiber(fn(): mixed => $cache->rememberFenced('item.' . $index, static function (): int {
+                Fiber::suspend();
+
+                return 1;
+            }));
+            $fiber->start();
+            $active[] = $fiber;
+        }
+
+        expect(fn(): mixed => $cache->rememberFenced('overflow', fn(): int => 2))->toThrow(CacheBackendException::class);
+        $active[0]->resume();
+        expect($cache->rememberFenced('overflow', fn(): int => 2))->toBe(2);
+    } finally {
+        foreach ($active as $fiber) {
+            if ($fiber->isSuspended()) {
+                $fiber->resume();
+            }
+        }
+    }
 });
 
 test('bounded memory uses FIFO by last write for disposable entries', function (): void {
