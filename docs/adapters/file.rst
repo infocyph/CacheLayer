@@ -23,9 +23,12 @@ Highlights:
 * restrictive directory validation and atomic metadata replacement
 * immutable namespace and directory configuration
 
-Expired files are removed lazily when encountered; applications with very
-large, low-read keysets should periodically clear or rotate their cache
-directory as an operational maintenance policy.
+With a configured ``maxPayloadBytes``, reads load at most that many bytes plus
+one byte to detect an oversized record. Tag metadata reads use a separate
+33-byte limit for the 32-byte generation and its overflow check.
+
+Expired entries become misses. An explicit delete, overwrite, or namespace
+clear reclaims the associated storage.
 
 Best for local/single-host environments.
 

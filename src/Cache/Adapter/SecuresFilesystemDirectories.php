@@ -101,7 +101,9 @@ trait SecuresFilesystemDirectories
             return false;
         }
 
-        $bytes = file_get_contents($path);
+        $limit = str_ends_with($path, '.generation') ? 32 : $this->options()->maxPayloadBytes;
+        $length = $limit === null ? null : max(1, min($limit, PHP_INT_MAX - 1) + 1);
+        $bytes = file_get_contents($path, length: $length);
         if ($bytes === false && $this->requiresValidRecords) {
             throw new RuntimeException('Unable to read the stored cache file.');
         }

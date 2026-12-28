@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 
 $fileFixtureCacheDir = '';
@@ -51,6 +52,24 @@ test('convenience set() and get()', function () use (&$fileFixtureCache): void {
     expect($fileFixtureCache->get('nope'))->toBeNull()
         ->and($fileFixtureCache->set('foo', 'bar', 60))->toBeTrue()
         ->and($fileFixtureCache->get('foo'))->toBe('bar');
+});
+
+test('file reads enforce the payload limit before materializing a stored value', function () use (&$fileFixtureCacheDir): void {
+    $key = random_bytes(32);
+    $writer = Cache::file('tests', $fileFixtureCacheDir, new CacheOptions(integrityKey: $key));
+    $reader = Cache::file('tests', $fileFixtureCacheDir, new CacheOptions(integrityKey: $key, maxPayloadBytes: 512));
+    $strict = Cache::file('tests', $fileFixtureCacheDir, new CacheOptions(
+        integrityKey: $key,
+        maxPayloadBytes: 512,
+        failOpen: false,
+    ));
+
+    expect($writer->set('large', str_repeat('v', 4_096)))->toBeTrue()
+        ->and($strict->setTagged('small', 'value', ['group']))->toBeTrue()
+        ->and($reader->get('large', 'missing'))->toBe('missing')
+        ->and(fn(): mixed => $strict->get('large'))->toThrow(CacheBackendException::class)
+        ->and($strict->get('small'))->toBe('value')
+        ->and($writer->get('large'))->toBe(str_repeat('v', 4_096));
 });
 
 /* ─── PSR-16 get($key, $default) ───────────────────────────────── */

@@ -42,7 +42,8 @@ trait ResolvesCacheValues
     /**
      * Resolve a miss with publication fenced by mutations in the same cache authority.
      *
-     * @param callable(): mixed $resolver
+     * @template T
+     * @param callable(): T $resolver
      * @param array<mixed> $tags
      * @throws CacheBackendException
      * @throws CacheInvalidArgumentException
@@ -305,8 +306,10 @@ trait ResolvesCacheValues
     }
 
     /**
-     * @param callable(): mixed $resolver
+     * @template T
+     * @param callable(): T $resolver
      * @param list<string> $tags
+     * @return T
      * @throws \Psr\Cache\InvalidArgumentException
      * @throws \Psr\SimpleCache\InvalidArgumentException
      * @throws CacheBackendException
