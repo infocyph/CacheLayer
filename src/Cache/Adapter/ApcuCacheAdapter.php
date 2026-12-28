@@ -256,12 +256,10 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
 
     private function clearUnlocked(): bool
     {
-        foreach ($this->listKeys() as $apcuKey) {
-            apcu_delete($apcuKey);
-        }
+        $cleared = $this->deleteMappedKeys($this->listKeys());
         $this->deferred = [];
 
-        return true;
+        return $cleared;
     }
 
     /**
@@ -271,12 +269,8 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
     private function deleteItemsUnlocked(array $keys): bool
     {
         $this->discardDeferredKeys($keys);
-        $keys = array_values($keys);
-        if ($keys === []) {
-            return true;
-        }
 
-        return apcu_delete(array_map($this->map(...), $keys)) === [];
+        return $this->deleteMappedKeys(array_map($this->map(...), array_values($keys)));
     }
 
     /** @throws CacheInvalidArgumentException */
@@ -284,11 +278,19 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
     {
         $this->discardDeferredKey($key);
         $mapped = $this->map($key);
-        if (!apcu_exists($mapped)) {
+
+        return !apcu_exists($mapped) || apcu_delete($mapped) || !apcu_exists($mapped);
+    }
+
+    /** @param list<string> $keys */
+    private function deleteMappedKeys(array $keys): bool
+    {
+        if ($keys === []) {
             return true;
         }
+        $failed = apcu_delete($keys);
 
-        return apcu_delete($mapped);
+        return $failed === [] || apcu_exists($failed) === [];
     }
 
     /**

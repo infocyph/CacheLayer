@@ -44,6 +44,79 @@ test('tiered adapter promotes value from lower tier to upper tier', function () 
         ->and($tieredFixtureL1->getItem('promote')->isHit())->toBeTrue();
 });
 
+test('upper tier TTL caps apply to writes and promotions without extending a shorter deadline', function (): void {
+    $l1 = new ArrayCacheAdapter('tier-ttl-l1');
+    $l2 = new ArrayCacheAdapter('tier-ttl-l2');
+    $authority = new ArrayCacheAdapter('tier-ttl-authority');
+    $cache = Cache::tiered([$l1, $l2, $authority], upperTierTtlSeconds: [30, 120]);
+    $expiresAt = time() + 5;
+
+    expect($cache->set('single', 'value'))->toBeTrue()
+        ->and($cache->setMultiple(['bulk-a' => false, 'bulk-b' => null]))->toBeTrue()
+        ->and($cache->save($cache->getItem('short')->set('short')->expiresAt(new \DateTimeImmutable()->setTimestamp($expiresAt))))->toBeTrue();
+
+    foreach (['single', 'bulk-a', 'bulk-b'] as $key) {
+        expect($l1->getItem($key)->ttlSeconds())->toBeGreaterThan(0)->toBeLessThanOrEqual(30)
+            ->and($l2->getItem($key)->ttlSeconds())->toBeGreaterThan(30)->toBeLessThanOrEqual(120)
+            ->and($authority->getItem($key)->expirationTimestamp())->toBeNull();
+    }
+    expect($l1->getItem('short')->expirationTimestamp())->toBe($expiresAt)
+        ->and($l2->getItem('short')->expirationTimestamp())->toBe($expiresAt)
+        ->and($authority->getItem('short')->expirationTimestamp())->toBe($expiresAt);
+
+    $l1->clear();
+    $l2->clear();
+
+    expect($cache->get('single'))->toBe('value')
+        ->and($cache->getMultiple(['bulk-a', 'bulk-b']))->toBe(['bulk-a' => false, 'bulk-b' => null])
+        ->and($l1->getItem('single')->ttlSeconds())->toBeGreaterThan(0)->toBeLessThanOrEqual(30)
+        ->and($l2->getItem('bulk-a')->ttlSeconds())->toBeGreaterThan(30)->toBeLessThanOrEqual(120)
+        ->and($l1->getItem('bulk-b')->isHit())->toBeTrue();
+});
+
+test('tiered reads can disable promotion without changing writes', function (): void {
+    $upper = new ArrayCacheAdapter('tier-no-promotion-upper');
+    $lower = new ArrayCacheAdapter('tier-no-promotion-lower');
+    $cache = Cache::tiered([$upper, $lower], promoteOnRead: false);
+    $lower->save($lower->createItem('single')->set('single'));
+    $lower->save($lower->createItem('bulk')->set('bulk'));
+
+    expect($cache->get('single'))->toBe('single')
+        ->and($cache->getMultiple(['bulk']))->toBe(['bulk' => 'bulk'])
+        ->and($upper->hasItem('single'))->toBeFalse()
+        ->and($upper->hasItem('bulk'))->toBeFalse()
+        ->and($cache->set('write', true))->toBeTrue()
+        ->and($upper->hasItem('write'))->toBeTrue();
+});
+
+test('authority-only peers ignore independent upper entries across mutation and recovery', function (): void {
+    $upper = new ArrayCacheAdapter('tier-peer-upper');
+    $otherUpper = new ArrayCacheAdapter('tier-peer-other-upper');
+    $authority = new ArrayCacheAdapter('tier-peer-authority');
+    $ordinary = Cache::tiered([$upper, $authority]);
+    $writer = Cache::tiered([$otherUpper, $authority]);
+    $strict = Cache::tiered([$upper, $authority], authoritativeOnly: true);
+
+    expect($ordinary->set('shared', 'earlier'))->toBeTrue()
+        ->and($writer->set('shared', 'current'))->toBeTrue()
+        ->and($strict->get('shared'))->toBe('current')
+        ->and($writer->delete('shared'))->toBeTrue()
+        ->and($strict->has('shared'))->toBeFalse()
+        ->and($writer->clear())->toBeTrue()
+        ->and($strict->getMultiple(['shared']))->toBe(['shared' => null]);
+});
+
+test('tier TTL configuration rejects a nonpositive cap or a cap on the authority', function (): void {
+    $tiers = [new ArrayCacheAdapter('invalid-cap-upper'), new ArrayCacheAdapter('invalid-cap-authority')];
+
+    expect(fn(): Cache => Cache::tiered($tiers, upperTierTtlSeconds: [0]))
+        ->toThrow(\InvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::tiered($tiers, upperTierTtlSeconds: [1 => 5]))
+        ->toThrow(\InvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::tiered($tiers, authoritativeOnly: true, upperTierTtlSeconds: [5]))
+        ->toThrow(\InvalidArgumentException::class);
+});
+
 test('tiered cache supports descriptor array tiers', function () {
     $cache = Cache::tiered([
         ['driver' => 'memory', 'namespace' => 'tiered-l1'],

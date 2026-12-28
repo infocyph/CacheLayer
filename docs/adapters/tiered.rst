@@ -3,7 +3,7 @@
 Tiered Adapter (``tiered``)
 ===========================
 
-Factory: ``Cache::tiered(array $tiers, bool $writeToL1 = true, ?CacheOptions $options = null, string $namespace = 'tiered', bool $authoritativeOnly = false)``
+Factory: ``Cache::tiered(array $tiers, bool $writeToL1 = true, ?CacheOptions $options = null, string $namespace = 'tiered', bool $authoritativeOnly = false, array $upperTierTtlSeconds = [], bool $promoteOnRead = true)``
 
 Composes multiple PSR-6 pools into a tiered cache.
 
@@ -32,6 +32,13 @@ Example:
        new RedisCacheAdapter('l2'),
    ]);
 
+Set ``upperTierTtlSeconds: [0 => 60]`` to limit a copy in tier zero to
+60 seconds. Use zero-based upper-tier indexes and positive durations.
+Each copy keeps the earlier of its existing expiration and that tier's
+cap. The final tier keeps the original expiration. Set
+``promoteOnRead: false`` to serve lower-tier hits without copying them
+upward. Write-through behavior still follows ``writeToL1``.
+
 Atomic operations are available when there is one atomic-capable pool, or
 when constructing the tiered facade with ``authoritativeOnly: true``.
 The latter bypasses upper tiers for reads and mutations; configure every
@@ -43,6 +50,9 @@ Within one tiered adapter instance, a mutation prevents earlier lower-tier
 reads from promoting their results. If a promotion is already saving to an
 upper tier during a mutation, later reads bypass the upper tiers until a
 successful clear reconciles the adapter.
+With independent upper stores, use authoritative-only mode for reads that
+must observe mutations by other instances. Keep ordinary tiering for
+disposable cached values within their configured freshness window.
 
 Descriptor-based APCu and ScyllaDB tiers accept the ``'atomic_mode' => true`` descriptor option.
 The final tier must expose the atomic capability; probe ``$cache->atomic()``.

@@ -210,4 +210,26 @@ final class CacheInput
             'TTL must be null, an integer, DateInterval, or DateTimeInterface.',
         );
     }
+
+    /**
+     * @param array<array-key, mixed> $caps
+     * @return array<int, int>
+     * @throws CacheInvalidArgumentException
+     */
+    public static function upperTierTtlCaps(array $caps, int $tiers): array
+    {
+        $valid = [];
+        foreach ($caps as $index => $ttl) {
+            if (!is_int($index) || $index < 0 || $index >= $tiers
+                || ($ttl !== null && (!is_int($ttl) || $ttl < 1))) {
+                throw new CacheInvalidArgumentException('A tier TTL must be null or positive and assigned to an upper tier.');
+            }
+            if ($ttl !== null) {
+                self::expiryTimestamp($ttl, time());
+                $valid[$index] = $ttl;
+            }
+        }
+
+        return $valid;
+    }
 }

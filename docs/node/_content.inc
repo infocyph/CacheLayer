@@ -65,6 +65,11 @@ Read lifecycle
 1. APCu is checked when enabled.
 2. On an APCu miss, SQLite is checked.
 3. A SQLite hit is promoted to APCu with its remaining TTL.
+
+Within one Node adapter instance, an overlapping mutation invalidates older
+promotions. If an upper-tier write completes after that mutation, the adapter
+clears and bypasses L1. Choose SQLite-only mode for reads that must follow the
+same authoritative state across independent APCu segments.
 4. A miss returns the caller's default, or ``remember()`` resolves the value.
 5. Expired rows are misses. They are left for bounded maintenance rather than
    being deleted on every read.

@@ -355,6 +355,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
     /**
      * @param list<InternalCachePoolInterface|array<string, mixed>> $tiers
+     * @param array<array-key, mixed> $upperTierTtlSeconds
      * @throws CacheInvalidArgumentException
      * @throws \InvalidArgumentException
      * @throws \LogicException
@@ -366,11 +367,20 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         ?CacheOptions $options = null,
         string $namespace = 'tiered',
         bool $authoritativeOnly = false,
+        array $upperTierTtlSeconds = [],
+        bool $promoteOnRead = true,
     ): self {
         $metrics = new InMemoryCacheMetricsCollector();
 
         return new self(
-            new Adapter\TieredCacheAdapter(TieredPoolFactory::fromArray($tiers), $writeToL1, $metrics, $authoritativeOnly),
+            new Adapter\TieredCacheAdapter(
+                TieredPoolFactory::fromArray($tiers),
+                $writeToL1,
+                $metrics,
+                $authoritativeOnly,
+                $upperTierTtlSeconds,
+                $promoteOnRead,
+            ),
             metrics: $metrics,
             options: $options,
             namespace: $namespace,

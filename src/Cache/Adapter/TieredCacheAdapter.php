@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsCollectorInterface;
@@ -19,6 +20,9 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     /** @var non-empty-list<InternalCachePoolInterface> */
     private readonly array $pools;
 
+    /** @var array<int, int> */
+    private readonly array $upperTierTtlSeconds;
+
     private int $activeMutations = 0;
 
     private bool $l1Readable = true;
@@ -27,6 +31,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 
     /**
      * @param list<InternalCachePoolInterface> $pools
+     * @param array<array-key, mixed> $upperTierTtlSeconds
      * @throws InvalidArgumentException
      */
     public function __construct(
@@ -34,11 +39,15 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         private readonly bool $writeToL1 = true,
         private readonly CacheMetricsCollectorInterface $metrics = new InMemoryCacheMetricsCollector(),
         bool $authoritativeOnly = false,
+        array $upperTierTtlSeconds = [],
+        private readonly bool $promoteOnRead = true,
     ) {
         if ($pools === []) {
             throw new InvalidArgumentException('A tiered cache requires at least one pool.');
         }
-        $this->pools = $authoritativeOnly ? [$pools[count($pools) - 1]] : $pools;
+        $last = count($pools) - 1;
+        $this->upperTierTtlSeconds = CacheInput::upperTierTtlCaps($upperTierTtlSeconds, $authoritativeOnly ? 0 : $last);
+        $this->pools = $authoritativeOnly ? [$pools[$last]] : $pools;
     }
 
     #[\Override]
@@ -227,7 +236,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
             $start = $this->writeStart();
             $written = true;
             for ($index = $start, $count = count($this->pools); $index < $count; ++$index) {
-                $written = $this->saveOneIntoPool($this->pools[$index], $item) && $written;
+                $written = $this->saveOneIntoPool($index, $item) && $written;
             }
 
             return $start === 0
@@ -337,7 +346,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      */
     private function promote(int $tierIndex, CacheItem|array $items): void
     {
-        if (!$this->canReadUpperTiers()) {
+        if (!$this->promoteOnRead || !$this->canReadUpperTiers()) {
             return;
         }
         $version = $this->mutationVersion;
@@ -347,7 +356,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 
         try {
             do {
-                if (!$this->savePromotion($this->pools[$index], $items)) {
+                if (!$this->savePromotion($index, $items)) {
                     return;
                 }
                 ++$index;
@@ -374,11 +383,13 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @throws \Psr\Cache\InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
-    private function saveIntoPool(InternalCachePoolInterface $pool, array $items): bool
+    private function saveIntoPool(int $index, array $items): bool
     {
+        $pool = $this->pools[$index];
+        $deadline = $this->tierWriteDeadline($index);
         $targets = [];
         foreach ($items as $item) {
-            $targets["key:\0" . $item->getKey()] = $this->atomicTarget($pool, $item);
+            $targets["key:\0" . $item->getKey()] = $this->tierSaveTarget($pool, $item, $deadline);
         }
 
         return $pool->saveItems($targets);
@@ -388,9 +399,11 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \Psr\Cache\InvalidArgumentException
      */
-    private function saveOneIntoPool(InternalCachePoolInterface $pool, CacheItemInterface $item): bool
+    private function saveOneIntoPool(int $index, CacheItemInterface $item): bool
     {
-        return $pool->save($this->atomicTarget($pool, $item));
+        $pool = $this->pools[$index];
+
+        return $pool->save($this->tierSaveTarget($pool, $item, $this->tierWriteDeadline($index)));
     }
 
     /**
@@ -398,18 +411,44 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @throws \Psr\Cache\InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
-    private function savePromotion(InternalCachePoolInterface $pool, CacheItem|array $items): bool
+    private function savePromotion(int $index, CacheItem|array $items): bool
     {
         if ($items instanceof CacheItem) {
-            return $this->saveOneIntoPool($pool, $items);
+            return $this->saveOneIntoPool($index, $items);
         }
-        if (!$this->saveIntoPool($pool, $items)) {
+        if (!$this->saveIntoPool($index, $items)) {
             return false;
         }
         $this->metrics->increment(self::class, 'promotion_batch');
         $this->metrics->increment(self::class, 'promotion_keys', count($items));
 
         return true;
+    }
+
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Psr\Cache\InvalidArgumentException
+     */
+    private function tierSaveTarget(
+        InternalCachePoolInterface $pool,
+        CacheItemInterface $item,
+        ?int $deadline,
+    ): CacheItemInterface {
+        $target = $this->atomicTarget($pool, $item);
+        if ($deadline !== null) {
+            $expiry = $item instanceof CacheItem ? $item->expirationTimestamp() : null;
+            $target->expiresAt(CachePayloadCodec::toDateTime(min($expiry ?? $deadline, $deadline)));
+        }
+
+        return $target;
+    }
+
+    /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
+    private function tierWriteDeadline(int $index): ?int
+    {
+        $ttl = $this->upperTierTtlSeconds[$index] ?? null;
+
+        return $ttl === null ? null : CacheInput::expiryTimestamp($ttl, time());
     }
 
     /**
@@ -421,7 +460,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         $start = $this->writeStart();
         $written = true;
         for ($index = $start, $count = count($this->pools); $index < $count; ++$index) {
-            $written = $this->saveIntoPool($this->pools[$index], $items) && $written;
+            $written = $this->saveIntoPool($index, $items) && $written;
         }
 
         if ($start === 0) {

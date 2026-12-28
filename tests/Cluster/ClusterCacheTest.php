@@ -758,6 +758,29 @@ test('a failed coalesced delete retains the preceding cursor boundary and can re
         ->and($runtime->cache()->has('fixed'))->toBeFalse();
 });
 
+test('coalesced invalidation advances even when a key is absent from APCu', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $node = new NodeCacheConfig($clusterFixture->nodeConfigB->sqliteFile, 'application', apcuEnabled: true);
+    $runtime = ClusterCache::create(
+        $node,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $clusterFixture->transport,
+    );
+    try {
+        $runtime->cache()->set('warm', 'stale');
+        foreach (['warm', 'cold'] as $key) {
+            $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', $key, 'writer'));
+        }
+        expect($runtime->consume())->toBe(2)
+            ->and($runtime->status()->cursor)->toBe('2')
+            ->and($runtime->cache()->has('warm'))->toBeFalse();
+    } finally {
+        $runtime->cache()->clear();
+    }
+});
+
 test('coalesced invalidation respects the facade batch admission limit', function () use (&$clusterFixture): void {
     if ($clusterFixture === null) {
         throw new \RuntimeException('Integration fixture setup did not run.');

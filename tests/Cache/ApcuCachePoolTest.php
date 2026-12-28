@@ -115,6 +115,13 @@ test('clear() wipes all entries (apcu)', function () use (&$apcuFixtureCache): v
     expect($apcuFixtureCache->hasItem('q'))->toBeFalse();
 });
 
+test('APCu bulk deletion succeeds for absent and duplicate keys', function () use (&$apcuFixtureCache): void {
+    expect($apcuFixtureCache->set('existing', 23))->toBeTrue()
+        ->and($apcuFixtureCache->deleteMultiple(['existing', 'absent', 'existing']))->toBeTrue()
+        ->and($apcuFixtureCache->has('existing'))->toBeFalse()
+        ->and($apcuFixtureCache->deleteMultiple(['absent']))->toBeTrue();
+});
+
 test('APCu adapter multiFetch()', function () use (&$apcuFixtureCache): void {
     $apcuFixtureCache->set('x', 'X');
     $apcuFixtureCache->set('y', 'Y');

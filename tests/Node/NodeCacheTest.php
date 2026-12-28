@@ -697,3 +697,33 @@ test('SQLite writes bind their own key after application serialization resumes',
     expect($writer->getReturn())->toBeTrue()
         ->and($cache->get('second'))->toBe('second');
 });
+
+test('Node invalidation fences a suspended lower read or upper promotion', function (bool $pauseDuringPromotion) use (&$nodeFixtureConfig): void {
+    $options = new CacheOptions(allowObjects: true);
+    $l1 = new ArrayCacheAdapter('node-promotion-fence');
+    $l2 = new NodeSqliteCacheAdapter(NodeSqliteConnection::create($nodeFixtureConfig), $nodeFixtureConfig->namespace);
+    $cache = new Cache(new NodeCacheAdapter($l1, $l2), options: $options);
+    $seed = new \Fiber(static fn (): bool => $l2->save($l2->createItem('older')->set(
+        new PausingArrayCacheValue(pauseOnWriteAfterRead: $pauseDuringPromotion),
+    )));
+    $seed->start();
+    $seed->resume();
+    expect($seed->getReturn())->toBeTrue();
+
+    $fetch = new \Fiber(static fn (): mixed => $cache->get('older'));
+    $fetch->start();
+    if ($pauseDuringPromotion) {
+        $fetch->resume();
+    }
+    expect($fetch->isSuspended())->toBeTrue()
+        ->and($cache->delete('older'))->toBeTrue();
+    $fetch->resume();
+    expect($fetch->getReturn())->toBeInstanceOf(PausingArrayCacheValue::class);
+
+    $readTier = new \Fiber(static fn (): bool => $l1->getItem('older')->isHit());
+    $readTier->start();
+    if ($readTier->isSuspended()) {
+        $readTier->resume();
+    }
+    expect($readTier->getReturn())->toBeFalse()->and($cache->has('older'))->toBeFalse();
+})->with([false, true]);
