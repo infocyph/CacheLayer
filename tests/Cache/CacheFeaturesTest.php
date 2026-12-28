@@ -7,6 +7,7 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Adapter\FileCacheAdapter;
+use Infocyph\CacheLayer\Cache\FreshnessPolicy;
 use Infocyph\CacheLayer\Cache\Lock\LockHandle;
 use Infocyph\CacheLayer\Cache\Lock\LockProviderInterface;
 use Infocyph\CacheLayer\Cache\Metrics\InMemoryCacheMetricsCollector;
@@ -144,6 +145,126 @@ test('remember multiple preserves completed results when a resolver throws', fun
         ->and($resolved)->toBe(['first', 'second'])
         ->and($cache->getMultiple(['first', 'second', 'third']))
         ->toBe(['first' => 'first', 'second' => null, 'third' => null]);
+});
+
+test('freshness separates hard expiry from the refresh deadline on persisted cache items', function () use (&$featuresFixtureCache): void {
+    $policy = new FreshnessPolicy(freshTtl: 30, hardTtl: 60);
+    $fail = static fn (): never => throw new RuntimeException('Resolver should not run for a fresh entry.');
+
+    expect($featuresFixtureCache->rememberFresh('freshness', static fn (): string => 'first', $policy))->toBe('first')
+        ->and($featuresFixtureCache->rememberFresh('freshness', $fail, $policy))->toBe('first')
+        ->and($featuresFixtureCache->get('freshness'))->toBe('first');
+
+    $featuresFixtureCache->save($featuresFixtureCache->getItem('freshness')->expiresAfter(20));
+    expect($featuresFixtureCache->rememberFresh('freshness', static fn (): string => 'refreshed', $policy))->toBe('refreshed')
+        ->and($featuresFixtureCache->rememberFresh('freshness', $fail, $policy))->toBe('refreshed');
+
+    $featuresFixtureCache->save($featuresFixtureCache->getItem('freshness')->expiresAfter(-1));
+    expect(fn (): mixed => $featuresFixtureCache->rememberFresh('freshness', $fail, $policy, allowStaleOn: static fn (): bool => true))
+        ->toThrow(RuntimeException::class, 'Resolver should not run for a fresh entry.');
+});
+
+test('stale-while-revalidate uses host scheduling and skips obsolete queued work', function (): void {
+    $cache = Cache::memory('fresh-scheduled');
+    $policy = new FreshnessPolicy(freshTtl: 20, hardTtl: 40);
+    $work = [];
+    $schedule = static function (string $key, \Closure $refresh) use (&$work): bool {
+        expect($key)->toBeIn(['first', 'second']);
+        $work[] = $refresh;
+
+        return true;
+    };
+    $calls = 0;
+    $resolve = static function () use (&$calls): int {
+        return ++$calls;
+    };
+    $cache->set('first', 'stale', 10);
+
+    expect($cache->rememberFresh('first', $resolve, $policy, scheduleRefresh: $schedule))->toBe('stale')
+        ->and($cache->rememberFresh('first', $resolve, $policy, scheduleRefresh: $schedule))->toBe('stale')
+        ->and($work)->toHaveCount(2)
+        ->and($calls)->toBe(0);
+    $work[0]();
+    $work[1]();
+    expect($cache->get('first'))->toBe(1)->and($calls)->toBe(1);
+
+    $cache->set('second', 'to-delete', 10);
+    $cache->rememberFresh('second', $resolve, $policy, scheduleRefresh: $schedule);
+    $cache->delete('second');
+    $work[2]();
+
+    expect($cache->has('second'))->toBeFalse()->and($calls)->toBe(1);
+
+    $cache->set('declined', 'stale', 10);
+    expect($cache->rememberFresh('declined', $resolve, $policy, scheduleRefresh: static fn (): bool => false))->toBe(2);
+});
+
+test('stale-if-error needs an accepted resolver error and a still-live cache entry', function (): void {
+    $cache = Cache::memory('fresh-error');
+    $policy = new FreshnessPolicy(freshTtl: 20, hardTtl: 40);
+    $accept = static fn (\Throwable $error): bool => $error instanceof RuntimeException;
+    $cache->set('stale', 'previous', 10);
+    $fail = static fn (): never => throw new RuntimeException('Source temporarily unavailable.');
+
+    expect($cache->rememberFresh('stale', $fail, $policy, allowStaleOn: $accept))->toBe('previous')
+        ->and(fn (): mixed => $cache->rememberFresh('stale', $fail, $policy))->toThrow(RuntimeException::class)
+        ->and(fn (): mixed => $cache->rememberFresh(
+            'stale',
+            static fn (): never => throw new \Infocyph\Runwire\Exception\CancelledException(
+                \Infocyph\Runwire\Runtime\Enum\CancellationReason::DEADLINE_EXCEEDED,
+            ),
+            $policy,
+            allowStaleOn: $accept,
+        ))->toThrow(\Infocyph\Runwire\Exception\CancelledException::class)
+        ->and(fn (): mixed => $cache->rememberFresh('stale', static function () use ($cache): never {
+            $cache->delete('stale');
+            throw new RuntimeException('The value was invalidated.');
+        }, $policy, allowStaleOn: $accept))->toThrow(RuntimeException::class, 'The value was invalidated.');
+});
+
+test('a negative TTL caches null separately and can disable negative caching', function (): void {
+    $cache = Cache::memory('fresh-negative');
+    $policy = new FreshnessPolicy(freshTtl: 60, hardTtl: 180, negativeTtl: 30);
+    $neverResolve = static fn (): never => throw new RuntimeException('Cached null must be a hit.');
+    $start = time();
+
+    expect($cache->rememberFresh('negative', static fn (): null => null, $policy))->toBeNull()
+        ->and($cache->has('negative'))->toBeTrue()
+        ->and($cache->rememberFresh('negative', $neverResolve, $policy))->toBeNull()
+        ->and($cache->rememberFresh('false', static fn (): bool => false, $policy))->toBeFalse();
+
+    $negative = $cache->getItem('negative');
+    $false = $cache->getItem('false');
+    expect($negative instanceof \Infocyph\CacheLayer\Cache\Item\CacheItem ? $negative->expirationTimestamp() : null)
+        ->toBeGreaterThanOrEqual($start + 30)->toBeLessThanOrEqual(time() + 30)
+        ->and($false instanceof \Infocyph\CacheLayer\Cache\Item\CacheItem ? $false->expirationTimestamp() : null)
+        ->toBeGreaterThanOrEqual($start + 180)->toBeLessThanOrEqual(time() + 180);
+    expect($cache->rememberFresh('no-negative', static fn (): null => null, new FreshnessPolicy(60, 180, negativeTtl: 0)))
+        ->toBeNull()->and($cache->has('no-negative'))->toBeFalse();
+});
+
+test('early refresh is bounded and adaptive policies learn successful resolver cost', function (): void {
+    $cache = Cache::memory('fresh-early');
+    $policy = new FreshnessPolicy(freshTtl: 100_000_000, hardTtl: 100_000_020, earlyRefreshSeconds: 100_000_000);
+    $cache->set('early', 'still fresh', 30);
+    expect($cache->rememberFresh('early', static fn (): string => 'early refresh', $policy))->toBe('early refresh')
+        ->and($policy->earlyRefreshProbability(100_000_000))->toBe(0.0);
+
+    $adaptive = new FreshnessPolicy(30, 60, earlyRefreshSeconds: 10, adaptive: true);
+    $initial = $adaptive->earlyRefreshProbability(5);
+    expect($cache->rememberFresh('adaptive', static fn (): bool => true, $adaptive))->toBeTrue()
+        ->and($adaptive->earlyRefreshProbability(5))->toBeLessThan($initial);
+    $fast = $adaptive->earlyRefreshProbability(5);
+    $adaptive->observeResolution(30.0);
+    expect($adaptive->earlyRefreshProbability(5))->toBeGreaterThan($fast);
+});
+
+test('freshness validates all timer settings', function (): void {
+    expect(fn (): FreshnessPolicy => new FreshnessPolicy(10, 10))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): FreshnessPolicy => new FreshnessPolicy(-1, 30))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): FreshnessPolicy => new FreshnessPolicy(10, 30, negativeTtl: 31))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): FreshnessPolicy => new FreshnessPolicy(10, 30, earlyRefreshSeconds: 11))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn (): FreshnessPolicy => new FreshnessPolicy(10, 30, adaptive: true))->toThrow(CacheInvalidArgumentException::class);
 });
 
 test('get returns callable defaults without executing or caching them', function () use (&$featuresFixtureCache): void {

@@ -124,6 +124,48 @@ missing result, return ``null`` and choose an appropriate TTL. Use
 cached ``null`` from a miss. Resolver exceptions propagate immediately.
 Entries successfully cached earlier in the batch remain available.
 
+Freshness policies
+~~~~~~~~~~~~~~~~~~
+
+``rememberFresh()`` applies separate refresh and expiration deadlines to the
+key. Reuse the same policy settings whenever you access a key through this
+method. ``freshTtl`` is measured in seconds from publication. After it elapses,
+the next call refreshes the value. ``hardTtl`` is the stored expiration and
+takes precedence over serving a stale value. These TTLs are exact at
+second-level precision and bypass ``remember()`` jitter.
+
+.. code-block:: php
+
+   use Infocyph\CacheLayer\Cache\FreshnessPolicy;
+
+   $policy = new FreshnessPolicy(freshTtl: 60, hardTtl: 180, negativeTtl: 10);
+   $report = $cache->rememberFresh('report.daily', $loadReport, $policy, tags: ['reports']);
+
+Pass a ``scheduleRefresh`` callback to serve a still-live value while handing
+refresh work to the host. The callback receives the logical key and a refresh
+closure. Return ``true`` after accepting the work, or ``false`` to refresh
+inline. Use a bounded host queue and let it control any coalescing. A queued
+refresh rechecks the entry under its per-key lock and skips expired, deleted,
+already refreshed, or contended entries. Run the closure in an application
+scope suitable for the resolver and report its failures through the host.
+
+Pass ``allowStaleOn: fn (Throwable $error): bool => ...`` to permit a still-live
+hit after an accepted resolver failure. The cache rechecks the entry and its
+tags before using the fallback. The original failure propagates when the
+entry is gone or expired. Runwire cancellation propagates directly.
+
+``negativeTtl`` gives ``null`` results their own expiration, during which they
+count as fresh hits. Use ``0`` to skip storing ``null``. The default ``null``
+setting gives all results the same freshness policy. A non-expiring hit stays
+fresh until invalidated or replaced.
+
+Set ``earlyRefreshSeconds`` to open a probabilistic refresh window before the
+fresh deadline. The chance of refresh rises as the deadline approaches.
+With ``adaptive: true``, a reusable policy instance adjusts that chance using
+the smoothed duration of successful resolver calls. The estimate stays on
+that policy instance. Use separate instances for workloads with materially
+different resolver costs.
+
 Fenced resolution in an array cache
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

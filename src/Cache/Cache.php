@@ -25,6 +25,8 @@ use Throwable;
 
 final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProviderInterface
 {
+    use ResolvesCacheValues;
+
     private readonly bool $authoritative;
 
     private readonly CacheOptions $options;
@@ -691,99 +693,6 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
-     * @param callable(): mixed $resolver
-     * @throws CacheInvalidArgumentException
-     * @throws \Psr\Cache\InvalidArgumentException
-     * @throws CacheBackendException
-     * @throws \Psr\SimpleCache\InvalidArgumentException
-     */
-    #[\Override]
-    public function remember(
-        string $key,
-        callable $resolver,
-        mixed $ttl = null,
-        array $tags = [],
-    ): mixed {
-        CacheInput::key($key);
-        $tags = CacheInput::tags($tags);
-        $ttl = CacheInput::ttl($ttl);
-
-        return $this->rememberItem($key, $this->getItem($key), $resolver, $ttl, $tags);
-    }
-
-    /**
-     * Resolve a miss with publication fenced by the same array adapter's mutations.
-     *
-     * @param callable(): mixed $resolver
-     * @param array<mixed> $tags
-     * @throws CacheBackendException
-     * @throws CacheInvalidArgumentException
-     * @throws \InvalidArgumentException
-     * @throws \RuntimeException
-     * @throws \Psr\Cache\InvalidArgumentException
-     */
-    public function rememberFenced(
-        string $key,
-        callable $resolver,
-        mixed $ttl = null,
-        array $tags = [],
-    ): mixed {
-        if (!$this->adapter instanceof Adapter\ArrayCacheAdapter || !$this->adapter->supportsAtomicCache()) {
-            throw new CacheInvalidArgumentException('Fenced resolution requires an array cache without entry eviction.');
-        }
-        CacheInput::key($key);
-        $ttl = CacheInput::ttl($ttl);
-        $tags = CacheInput::tags($tags);
-        $item = $this->getItem($key);
-
-        if ($item->isHit()) {
-            return $item->get();
-        }
-
-        $reservation = $this->adapter->reserveFenced($key, $tags);
-
-        try {
-            $value = $resolver();
-            if ($ttl === null || $ttl > 0) {
-                $ttlSeconds = CacheInput::jitteredTtl($ttl, $this->options->rememberTtlJitterPercent);
-                $record = new CacheItem($this->adapter, $key)->set($value)
-                    ->setTagGenerations($reservation['tags'])->expiresAfter($ttlSeconds);
-                $this->adapter->publishFenced($record, $reservation);
-            }
-
-            return $value;
-        } finally {
-            $this->adapter->releaseFenced($key, $reservation);
-        }
-    }
-
-    /**
-     * @param array<array-key, string> $keys
-     * @param callable(string): mixed $resolver
-     * @param array<mixed> $tags
-     * @return iterable<string, mixed>
-     * @throws \Psr\Cache\InvalidArgumentException
-     * @throws CacheBackendException
-     */
-    public function rememberMultiple(array $keys, callable $resolver, mixed $ttl = null, array $tags = []): iterable
-    {
-        CacheInput::limitKeys($keys, 1_000);
-        $ttl = CacheInput::ttl($ttl);
-        $tags = CacheInput::tags($tags);
-
-        return CacheBatchResults::remember(
-            $this->getItems($keys),
-            fn(string $key, CacheItemInterface $item): mixed => $this->rememberItem(
-                $key,
-                $item,
-                static fn(): mixed => $resolver($key),
-                $ttl,
-                $tags,
-            ),
-        );
-    }
-
-    /**
      * @throws CacheBackendException
      */
     #[\Override]
@@ -1058,73 +967,6 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
-     * @param callable(): mixed $resolver
-     * @param list<string> $tags
-     * @throws \Psr\Cache\InvalidArgumentException
-     * @throws CacheBackendException
-     * @throws \Psr\SimpleCache\InvalidArgumentException
-     */
-    private function rememberItem(
-        string $key,
-        CacheItemInterface $item,
-        callable $resolver,
-        ?int $ttl,
-        array $tags,
-    ): mixed {
-        if ($item->isHit()) {
-            $this->metric('remember_hit');
-
-            return $item->get();
-        }
-        $this->metric('remember_miss');
-
-        $lock = $this->backend(
-            fn() => $this->lockProvider->acquire(
-                $this->stampedeLockKey($key),
-                $this->options->rememberLockWaitSeconds,
-                $this->options->rememberLockLeaseSeconds,
-            ),
-            null,
-        );
-        $this->metric($lock === null ? 'lock_timeout' : 'lock_acquired');
-
-        try {
-            $item = $this->getItem($key);
-            if ($item->isHit()) {
-                $this->metric('remember_hit');
-
-                return $item->get();
-            }
-
-            $generations = $this->captureTagGenerations($tags);
-            if ($lock === null) {
-                $this->metric('remember_unlocked_compute');
-            }
-            $value = $resolver();
-            if ($lock !== null && !$this->backend(
-                fn(): bool => $this->lockProvider->refresh($lock, $this->options->rememberLockLeaseSeconds),
-                false,
-            )) {
-                $this->metric('lock_refresh_failure');
-                $this->metric('remember_discarded_after_lock_loss');
-
-                return $value;
-            }
-            $this->storeRemembered($key, $value, $ttl, $generations, $tags !== []);
-
-            return $value;
-        } finally {
-            if ($lock !== null) {
-                $this->backend(function () use ($lock): bool {
-                    $this->lockProvider->release($lock);
-
-                    return true;
-                }, false);
-            }
-        }
-    }
-
-    /**
      * @throws CacheInvalidArgumentException
      */
     private function requireStringOffset(mixed $offset): string
@@ -1156,54 +998,6 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $this->metric('set_tagged');
 
         return $saved;
-    }
-
-    private function stampedeLockKey(string $key): string
-    {
-        return 'cachelayer:remember:' . hash('xxh128', $this->namespace . "\0" . $key);
-    }
-
-    /**
-     * @param array<int|string, string>|null $generations
-     * @throws \Psr\SimpleCache\InvalidArgumentException
-     * @throws CacheBackendException
-     */
-    private function storeRemembered(
-        string $key,
-        mixed $value,
-        ?int $ttl,
-        ?array $generations,
-        bool $tagged,
-    ): void {
-        if ($generations !== null && $this->tagGenerationsUnchanged($generations)) {
-            $this->storeResolved($key, $value, $ttl, $generations);
-
-            return;
-        }
-        if ($tagged) {
-            $this->metric('remember_discarded_after_tag_change');
-        }
-    }
-
-    /**
-     * @param array<int|string, string> $generations
-     * @throws \Psr\SimpleCache\InvalidArgumentException
-     * @throws CacheBackendException
-     */
-    private function storeResolved(string $key, mixed $value, ?int $ttl, array $generations): void
-    {
-        if ($ttl !== null && $ttl <= 0) {
-            $this->delete($key);
-
-            return;
-        }
-        $ttlSeconds = CacheInput::jitteredTtl($ttl, $this->options->rememberTtlJitterPercent);
-        if ($generations === []) {
-            $this->set($key, $value, $ttlSeconds);
-
-            return;
-        }
-        $this->setTaggedWithGenerations($key, $value, $generations, $ttlSeconds);
     }
 
     /**
