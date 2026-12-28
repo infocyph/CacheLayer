@@ -89,7 +89,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             $extended['cas'],
             $mapped,
             $replacementBlob,
-            MemcachedExpiration::fromRelative($ttl),
+            MemcachedValueGuard::expiration($ttl),
         ));
     }
 
@@ -147,13 +147,13 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             $this->namespaceGeneration(),
         );
 
-        if ($this->atomicMutationResult($this->client->add($mapped, $blob, MemcachedExpiration::fromRelative($ttl)))) {
+        if ($this->atomicMutationResult($this->client->add($mapped, $blob, MemcachedValueGuard::expiration($ttl)))) {
             return true;
         }
 
         $extended = $this->extendedGet($mapped);
         if ($extended === null) {
-            return $this->atomicMutationResult($this->client->add($mapped, $blob, MemcachedExpiration::fromRelative($ttl)));
+            return $this->atomicMutationResult($this->client->add($mapped, $blob, MemcachedValueGuard::expiration($ttl)));
         }
 
         $current = $extended['value'];
@@ -166,7 +166,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             return false;
         }
 
-        return $this->atomicMutationResult($this->client->cas($extended['cas'], $mapped, $blob, MemcachedExpiration::fromRelative($ttl)));
+        return $this->atomicMutationResult($this->client->cas($extended['cas'], $mapped, $blob, MemcachedValueGuard::expiration($ttl)));
     }
 
     #[\Override]
@@ -355,7 +355,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
         return $this->client->set(
             $this->mapData($item->getKey()),
             $this->encodeItem($item, $expiration['expiresAt'], $this->namespaceGeneration()),
-            MemcachedExpiration::fromRelative($expiration['ttl']),
+            MemcachedValueGuard::expiration($expiration['ttl']),
         );
     }
 
@@ -382,7 +382,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
 
                 continue;
             }
-            $memcachedExpiration = MemcachedExpiration::fromRelative($expiration['ttl']);
+            $memcachedExpiration = MemcachedValueGuard::expiration($expiration['ttl']);
             $groups[$memcachedExpiration][$this->mapData($item->getKey())] = $this->encodeItem(
                 $item,
                 $expiration['expiresAt'],

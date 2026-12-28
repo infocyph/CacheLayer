@@ -14,7 +14,6 @@ use Infocyph\CacheLayer\Cache\Lock\MemcachedLockProvider;
 use Infocyph\CacheLayer\Cache\Lock\PdoLockProvider;
 use Infocyph\CacheLayer\Cache\Lock\RedisLockProvider;
 use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsCollectorInterface;
-use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsSnapshot;
 use Infocyph\CacheLayer\Cache\Metrics\InMemoryCacheMetricsCollector;
 use Infocyph\CacheLayer\Cache\Tiering\TieredPoolFactory;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
@@ -168,7 +167,12 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
                     'mongodb/mongodb is required unless a collection/client is provided.',
                 );
             }
-            $client = Adapter\MongoDbClientFactory::create($uri);
+
+            try {
+                $client = new Client($uri);
+            } catch (Throwable) {
+                throw new CacheInvalidArgumentException('Unable to create MongoDB client from the configured URI.');
+            }
         }
 
         return new self(
@@ -720,23 +724,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
             ),
             null,
         );
-        if ($lock === null) {
-            $this->metric('lock_timeout');
-            $item = $this->getItem($key);
-            if ($item->isHit()) {
-                $this->metric('remember_hit');
-
-                return $item->get();
-            }
-
-            $generations = $this->captureTagGenerations($tags);
-            $this->metric('remember_unlocked_compute');
-            $value = $resolver();
-            $this->storeRemembered($key, $value, $ttl, $generations, $tags !== []);
-
-            return $value;
-        }
-        $this->metric('lock_acquired');
+        $this->metric($lock === null ? 'lock_timeout' : 'lock_acquired');
 
         try {
             $item = $this->getItem($key);
@@ -747,8 +735,11 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
             }
 
             $generations = $this->captureTagGenerations($tags);
+            if ($lock === null) {
+                $this->metric('remember_unlocked_compute');
+            }
             $value = $resolver();
-            if (!$this->backend(
+            if ($lock !== null && !$this->backend(
                 fn(): bool => $this->lockProvider->refresh($lock, $this->options->rememberLockLeaseSeconds),
                 false,
             )) {
@@ -761,11 +752,13 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
             return $value;
         } finally {
-            $this->backend(function () use ($lock): bool {
-                $this->lockProvider->release($lock);
+            if ($lock !== null) {
+                $this->backend(function () use ($lock): bool {
+                    $this->lockProvider->release($lock);
 
-                return true;
-            }, false);
+                    return true;
+                }, false);
+            }
         }
     }
 
@@ -1077,7 +1070,16 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function readableMetricsSnapshot(array $snapshot): array
     {
-        return CacheMetricsSnapshot::readable($snapshot);
+        $readable = [];
+        foreach ($snapshot as $adapterClass => $counters) {
+            $separator = strrpos($adapterClass, '\\');
+            $short = $separator === false ? $adapterClass : substr($adapterClass, $separator + 1);
+            $short = preg_replace('/CacheAdapter$/', '', $short) ?? $short;
+            $name = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $short) ?? $short);
+            $readable[$name] = $counters;
+        }
+
+        return $readable;
     }
 
     /**

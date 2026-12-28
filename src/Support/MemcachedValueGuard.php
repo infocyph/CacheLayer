@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Support;
 
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+
 /** @internal */
 final class MemcachedValueGuard
 {
+    private const int MAX_RELATIVE_SECONDS = 2_592_000;
+
     /** Preserve the native CAS token representation, including unsigned decimal strings. */
     public static function casToken(mixed $token): string|int|float|null
     {
@@ -15,6 +19,24 @@ final class MemcachedValueGuard
         }
 
         return is_string($token) && preg_match('/^[0-9]{1,20}$/D', $token) === 1 ? $token : null;
+    }
+
+    /** @throws CacheInvalidArgumentException */
+    public static function expiration(?int $seconds, ?int $now = null): int
+    {
+        if ($seconds === null || $seconds <= 0) {
+            return 0;
+        }
+        if ($seconds <= self::MAX_RELATIVE_SECONDS) {
+            return $seconds;
+        }
+
+        $now ??= time();
+        if ($seconds > PHP_INT_MAX - $now) {
+            throw new CacheInvalidArgumentException('Memcached expiration exceeds the supported timestamp range.');
+        }
+
+        return $now + $seconds;
     }
 
     public static function replaceIfUnchanged(
