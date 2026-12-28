@@ -74,6 +74,9 @@ $assert($counters->changeBounded('limit', -1, PHP_INT_MIN, PHP_INT_MAX) === null
 $assert($counters->get('limit') === PHP_INT_MIN, 'A rejected change modified the counter.');
 $counterTtl = $counterClient->ttl('cachelayer:counter:release-cluster:limit');
 $assert(is_int($counterTtl) && $counterTtl > 0 && $counterTtl <= 60, 'Conditional reset lost the fixed TTL.');
+$assert($counterPeer->changeSliding('limit', PHP_INT_MAX, 120)->value === -1, 'Sliding increment lost precision.');
+$slidingTtl = $counterClient->ttl('cachelayer:counter:release-cluster:limit');
+$assert(is_int($slidingTtl) && $slidingTtl > 60 && $slidingTtl <= 120, 'Sliding increment did not renew the expiration.');
 $assert($counters->delete('limit'), 'The bounded counter could not be deleted.');
 
 $counterClient->lPush('cachelayer:counter:release-cluster:wrong-type', 'unexpected');

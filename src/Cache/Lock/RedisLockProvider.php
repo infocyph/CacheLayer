@@ -27,6 +27,7 @@ final readonly class RedisLockProvider implements LockProviderInterface
 
     /**
      * @throws \InvalidArgumentException
+     * @phpstan-impure
      */
     #[\Override]
     public function acquire(string $key, float $waitSeconds, float $leaseSeconds = 30.0): ?LockHandle
@@ -44,6 +45,7 @@ final readonly class RedisLockProvider implements LockProviderInterface
 
     /**
      * @throws \InvalidArgumentException
+     * @phpstan-impure
      */
     #[\Override]
     public function refresh(?LockHandle $handle, float $leaseSeconds): bool

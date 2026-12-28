@@ -67,6 +67,12 @@ sets a matching counter to zero and preserves its TTL. The optional
 replace the expiration. Missing and nonmatching counters return ``false``.
 Use Redis or Valkey with ``SET KEEPTTL`` support for conditional resets.
 
+Use ``changeSliding($key, $by, $ttlSeconds)`` when each accepted change
+should start a new window. It accepts a positive or negative change and
+requires a positive TTL. Overflow or a rejected TTL leaves the current value
+and expiration in place. ``increment()``, ``decrement()``, and
+``changeBounded()`` continue to use fixed expiration.
+
 Counters are not a general replacement for authoritative accounting. For
 payment, entitlement, or security decisions requiring durable auditability,
 keep the authoritative record in a transactional data store and use counters

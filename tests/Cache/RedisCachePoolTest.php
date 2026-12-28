@@ -410,6 +410,21 @@ test('Redis atomic counter initialization has exactly one winner under contentio
         ->and($counters->get('contended-counter'))->toBe(8);
 });
 
+test('Redis sliding counter renewal leaves the value and expiration intact on rejection', function () use (&$redisFixtureRedisClient): void {
+    $counters = AtomicCounters::redis('tests', client: $redisFixtureRedisClient);
+    $physical = 'cachelayer:counter:tests:sliding';
+
+    expect($counters->changeSliding('sliding', PHP_INT_MAX, 30)->initialized)->toBeTrue()
+        ->and(fn() => $counters->changeSliding('sliding', 1, 300))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('sliding'))->toBe(PHP_INT_MAX)
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeLessThanOrEqual(30)
+        ->and($counters->changeSliding('sliding', PHP_INT_MIN, 300)->value)->toBe(-1)
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeGreaterThan(30)
+        ->and(fn() => $counters->changeSliding('sliding', 1, PHP_INT_MAX))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('sliding'))->toBe(-1)
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeLessThanOrEqual(300);
+});
+
 test('a Redis Stream read failure preserves cursor progress and local cache data', function () use (&$redisFixtureRedisClient): void {
     $cluster = 'stream-read-failure';
     $transport = new \Infocyph\CacheLayer\Cluster\Transport\RedisStreamInvalidationTransport($redisFixtureRedisClient);
@@ -502,8 +517,9 @@ test('Redis clear in boundary namespace preserves counters locks and invalidatio
     expect($cache->set('ordinary', 'value'))->toBeTrue()
         ->and($counters->increment('window', 5, 30)->value)->toBe(5);
 
-    $held = $locks->acquire('boundary-lock', 0.0, 30.0);
-    expect($held)->not->toBeNull();
+    $held = $locks->acquire('boundary-lock', 0.0, 30.0)
+        ?? throw new RuntimeException('Unable to acquire test lock.');
+    expect($held->leaseSeconds)->toBe(30.0);
 
     $eventId = $transport->publish(
         \Infocyph\CacheLayer\Cluster\Event\InvalidationEvent::key(
@@ -521,7 +537,17 @@ test('Redis clear in boundary namespace preserves counters locks and invalidatio
         ->and($locks->acquire('boundary-lock', 0.0, 30.0))->toBeNull()
         ->and($redisFixtureRedisClient->xLen('cachelayer:invalidation:clear-boundary'))->toBe(1);
 
-    $locks->release($held);
+    expect($locks->refresh($held, 30.0))->toBeTrue()
+        ->and($redisFixtureRedisClient->pExpire($held->key, 0))->toBeTrue();
+    $replacement = $locks->acquire('boundary-lock', 0.0, 30.0);
+    $replacement ??= throw new RuntimeException('Unable to replace the expired test lock.');
+    try {
+        $locks->release($held);
+        expect($locks->refresh($held, 30.0))->toBeFalse()
+            ->and($locks->refresh($replacement, 30.0))->toBeTrue();
+    } finally {
+        $locks->release($replacement);
+    }
 });
 
 test('Redis compare-safe cleanup preserves a concurrent replacement', function () use (&$redisFixtureRedisClient): void {

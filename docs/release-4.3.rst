@@ -22,7 +22,7 @@ Cache policies
 * :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable
   identities, and opt-in retention of exceptions.
 * :doc:`counters` documents single-key operations on native Redis Cluster,
-  optional bounded updates, and conditional resets that preserve a fixed TTL.
+  bounded updates, conditional resets, and opt-in sliding expiration.
 
 Cluster and Node deployments
 ============================

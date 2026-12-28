@@ -40,6 +40,37 @@ end
 return 1
 LUA;
 
+    private const string SLIDING_CHANGE = <<<'LUA'
+local base = 1000000000
+local function parts(value)
+    local negative = value:sub(1, 1) == '-'
+    local digits = negative and value:sub(2) or value
+    local sign = negative and -1 or 1
+    return sign * (tonumber(digits:sub(1, -10)) or 0), sign * tonumber(digits:sub(-9))
+end
+
+local high, low = parts(current or '0')
+local deltaHigh, deltaLow = parts(ARGV[1])
+low = low + deltaLow
+high = high + deltaHigh + math.floor(low / base)
+low = low % base
+local sign = ''
+if high < 0 then
+    sign = '-'
+    high = -high
+    if low ~= 0 then
+        high = high - 1
+        low = base - low
+    end
+end
+local result = sign .. (high == 0 and string.format('%.0f', low) or string.format('%.0f%09.0f', high, low))
+if less(result, ARGV[3]) or less(ARGV[4], result) then
+    return redis.error_reply('ERR counter overflow')
+end
+redis.call('SET', KEYS[1], result, 'EX', ARGV[2])
+return {result, current and '0' or '1'}
+LUA;
+
     private const string VALIDATE_COUNTER = <<<'LUA'
 local function less(left, right)
     local negative = left:sub(1, 1) == '-'
@@ -113,6 +144,22 @@ LUA;
         ]);
 
         return $result === ['limited'] ? null : $this->decodeChange($result);
+    }
+
+    /**
+     * Apply a signed change and renew its expiration in one native operation.
+     * @throws AtomicCounterException
+     */
+    public function changeSliding(string $key, int $by, int $ttlSeconds): AtomicCounterValue
+    {
+        if ($by === 0) {
+            throw new AtomicCounterException('A sliding counter requires a nonzero change.');
+        }
+
+        return $this->decodeChange($this->execute(self::VALIDATE_COUNTER . "\n" . self::SLIDING_CHANGE, [
+            $this->map($key), (string) $by, (string) $this->normalizeTtl($ttlSeconds),
+            (string) PHP_INT_MIN, (string) PHP_INT_MAX,
+        ]));
     }
 
     /**

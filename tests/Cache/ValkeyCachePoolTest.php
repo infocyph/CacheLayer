@@ -205,13 +205,24 @@ test('Valkey clear in boundary namespace preserves counter and lock domains', fu
     expect($cache->set('ordinary', 'value'))->toBeTrue()
         ->and($counters->increment('window', 5, 30)->value)->toBe(5);
 
-    $held = $locks->acquire('boundary-lock', 0.0, 30.0);
-    expect($held)->not->toBeNull();
+    $held = $locks->acquire('boundary-lock', 0.0, 30.0)
+        ?? throw new RuntimeException('Unable to acquire test lock.');
+    expect($held->leaseSeconds)->toBe(30.0);
 
     expect($cache->clear())->toBeTrue()
         ->and($cache->get('ordinary'))->toBeNull()
         ->and($counters->get('window'))->toBe(5)
         ->and($locks->acquire('boundary-lock', 0.0, 30.0))->toBeNull();
 
-    $locks->release($held);
+    expect($locks->refresh($held, 30.0))->toBeTrue()
+        ->and($valkeyFixtureValkeyClient->pExpire($held->key, 0))->toBeTrue();
+    $replacement = $locks->acquire('boundary-lock', 0.0, 30.0);
+    $replacement ??= throw new RuntimeException('Unable to replace the expired test lock.');
+    try {
+        $locks->release($held);
+        expect($locks->refresh($held, 30.0))->toBeFalse()
+            ->and($locks->refresh($replacement, 30.0))->toBeTrue();
+    } finally {
+        $locks->release($replacement);
+    }
 });
