@@ -8,6 +8,7 @@ use Closure;
 use Infocyph\CacheLayer\Cache\CacheBatchResults;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Psr\Cache\CacheItemInterface;
 use WeakReference;
 
@@ -17,7 +18,14 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
 
     private const int SWEEP_INTERVAL = 8;
 
+    private readonly bool $bounded;
+
     private readonly string $ns;
+
+    private int $encodedBytes = 0;
+
+    /** @var array<string, int> */
+    private array $encodedExpirations = [];
 
     private int $mutation = 0;
 
@@ -38,9 +46,16 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
-    public function __construct(string $namespace = 'default')
-    {
+    public function __construct(
+        string $namespace = 'default',
+        private readonly ?int $maxEntries = null,
+        private readonly ?int $maxRetainedBytes = null,
+    ) {
+        if (min($maxEntries ?? 1, $maxRetainedBytes ?? 1) < 1) {
+            throw new CacheInvalidArgumentException('WeakMap cache capacity limits must be positive or null.');
+        }
         $this->ns = CacheInput::namespace($namespace);
+        $this->bounded = $maxEntries !== null || $maxRetainedBytes !== null;
     }
 
     /**
@@ -121,6 +136,8 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     {
         ++$this->mutation;
         $this->scalarStore = [];
+        $this->encodedExpirations = [];
+        $this->encodedBytes = 0;
         $this->weakRefs = [];
         $this->weakExpires = [];
         $this->weakTags = [];
@@ -137,7 +154,8 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         ++$this->mutation;
         $this->discardDeferredKey($key);
         $mapped = $this->map($key);
-        unset($this->scalarStore[$mapped], $this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
+        $this->removeEncoded($mapped);
+        unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
 
         return true;
     }
@@ -160,9 +178,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     #[\Override]
     public function getItem(string $key): CacheItem
     {
-        if ($this->weakRefs !== [] && ++$this->operationsSinceSweep === self::SWEEP_INTERVAL) {
-            $this->pruneCollected();
-        }
+        $this->prunePeriodically();
         $mapped = $this->map($key);
 
         if (isset($this->weakRefs[$mapped])) {
@@ -293,6 +309,52 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return true;
     }
 
+    private function accountForEncodedSize(string $mapped, int $size): bool
+    {
+        if ($this->maxRetainedBytes === null) {
+            return true;
+        }
+        $available = $this->maxRetainedBytes - $this->encodedBytes + strlen($this->scalarStore[$mapped] ?? '');
+        if ($size > $available) {
+            $this->pruneExpiredEncoded();
+            $available = $this->maxRetainedBytes - $this->encodedBytes + strlen($this->scalarStore[$mapped] ?? '');
+        }
+        if ($size > $available) {
+            return false;
+        }
+        $this->encodedBytes = $this->maxRetainedBytes - $available + $size;
+
+        return true;
+    }
+
+    private function admitsEncoded(string $mapped, int $size, ?int $expiresAt): bool
+    {
+        if (!$this->admitsEntry($mapped) || !$this->accountForEncodedSize($mapped, $size)) {
+            return false;
+        }
+        if ($expiresAt !== null) {
+            $this->encodedExpirations[$mapped] = $expiresAt;
+        } else {
+            unset($this->encodedExpirations[$mapped]);
+        }
+
+        return true;
+    }
+
+    private function admitsEntry(string $mapped): bool
+    {
+        if ($this->maxEntries === null || isset($this->scalarStore[$mapped]) || isset($this->weakRefs[$mapped])) {
+            return true;
+        }
+        if (count($this->weakRefs) + count($this->scalarStore) < $this->maxEntries) {
+            return true;
+        }
+        $this->pruneCollected();
+        $this->pruneExpiredEncoded();
+
+        return count($this->weakRefs) + count($this->scalarStore) < $this->maxEntries;
+    }
+
     /** @throws \Psr\Cache\InvalidArgumentException */
     private function atomicItem(string $key): CacheItem
     {
@@ -311,7 +373,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     private function discardObservedScalar(string $mapped, string $blob): bool
     {
         if (($this->scalarStore[$mapped] ?? null) === $blob) {
-            unset($this->scalarStore[$mapped]);
+            $this->removeEncoded($mapped);
         }
 
         return true;
@@ -338,6 +400,9 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             || $expectedHit?->isHit() === false || CachePayloadCodec::isExpired($expiresAt))) {
             return false;
         }
+        if ($this->bounded && !$this->admitsEncoded($mapped, strlen($blob), $expiresAt)) {
+            return false;
+        }
         unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
         $this->scalarStore[$mapped] = $blob;
         ++$this->mutation;
@@ -359,28 +424,30 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         $mapped = $this->map($item->getKey());
         $value = $item->get();
 
-        if (is_object($value)) {
-            if ($value instanceof Closure && !$this->options()->allowClosures) {
-                return false;
-            }
-            if (!$value instanceof Closure && !$this->options()->allowObjects) {
-                return false;
-            }
-            if (!isset($this->weakRefs[$mapped])) {
-                $this->prunePeriodically();
-            }
-            $this->weakRefs[$mapped] = WeakReference::create($value);
-            $this->weakExpires[$mapped] = $expires['expiresAt'];
-            $this->weakTags[$mapped] = $item instanceof CacheItem
-                ? $item->getTagGenerations()
-                : [];
-            unset($this->scalarStore[$mapped]);
-            ++$this->mutation;
+        return is_object($value)
+            ? $this->persistWeak($item, $mapped, $value, $expires['expiresAt'])
+            : $this->persistEncoded($item, $mapped, $expires['expiresAt'], $expectedMutation, $expectedHit);
+    }
 
-            return true;
+    private function persistWeak(CacheItemInterface $item, string $mapped, object $value, ?int $expiresAt): bool
+    {
+        $options = $this->options();
+        $allowed = $value instanceof Closure ? $options->allowClosures : $options->allowObjects;
+        if (!$allowed || ($this->maxEntries !== null && !$this->admitsEntry($mapped))) {
+            return false;
         }
+        if (!isset($this->weakRefs[$mapped])) {
+            $this->prunePeriodically();
+        }
+        $this->weakRefs[$mapped] = WeakReference::create($value);
+        $this->weakExpires[$mapped] = $expiresAt;
+        $this->weakTags[$mapped] = $item instanceof CacheItem ? $item->getTagGenerations() : [];
+        if (isset($this->scalarStore[$mapped])) {
+            $this->removeEncoded($mapped);
+        }
+        ++$this->mutation;
 
-        return $this->persistEncoded($item, $mapped, $expires['expiresAt'], $expectedMutation, $expectedHit);
+        return true;
     }
 
     private function pruneCollected(): void
@@ -402,10 +469,35 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         }
     }
 
+    private function pruneExpiredEncoded(): void
+    {
+        if (key($this->encodedExpirations) === null) {
+            reset($this->encodedExpirations);
+        }
+        $now = time();
+        $mapped = key($this->encodedExpirations);
+        for ($remaining = self::PRUNE_BATCH; $mapped !== null && $remaining > 0; --$remaining) {
+            $expiresAt = $this->encodedExpirations[$mapped];
+            next($this->encodedExpirations);
+            if ($expiresAt <= $now) {
+                $this->removeEncoded($mapped);
+            }
+            $mapped = key($this->encodedExpirations);
+        }
+    }
+
     private function prunePeriodically(): void
     {
         if ($this->weakRefs !== [] && ++$this->operationsSinceSweep === self::SWEEP_INTERVAL) {
             $this->pruneCollected();
         }
+    }
+
+    private function removeEncoded(string $mapped): void
+    {
+        if ($this->maxRetainedBytes !== null) {
+            $this->encodedBytes -= strlen($this->scalarStore[$mapped] ?? '');
+        }
+        unset($this->scalarStore[$mapped], $this->encodedExpirations[$mapped]);
     }
 }

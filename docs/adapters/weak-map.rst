@@ -4,7 +4,7 @@
 WeakMap Adapter (``weakMap``)
 ===============================
 
-Factory: ``Cache::weakMap(string $namespace = 'default')``
+Factory: ``Cache::weakMap($namespace, $options, $maxEntries, $maxRetainedBytes)``
 
 Hybrid in-process adapter:
 
@@ -19,6 +19,12 @@ sweeps up to 16 object references every eight reads or insertions of new
 object keys. The sweep releases metadata for collected or expired objects.
 Strongly referenced objects and encoded scalar entries remain subject to
 their own lifetimes.
+
+The optional ``maxEntries`` counts encoded entries and weak references.
+``maxRetainedBytes`` counts encoded payload bytes, excluding map metadata and
+the objects held by the caller. At capacity the cache refuses an insertion or
+replacement that would exceed the limit. Admission can reclaim collected or
+expired entries in bounded batches. Both limits default to ``null``.
 
 Use this adapter for disposable object lifecycle-aware caching. CacheLayer
 reports it as non-authoritative because a weak value can disappear when its

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Fiber;
+use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\Adapter\WeakMapCacheAdapter;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
@@ -143,4 +144,48 @@ test('weak map storage does not advertise authentication authority', function ()
 
     expect($cache->isAuthoritative())->toBeFalse()
         ->and($cache->authenticationStateLock())->toBeNull();
+});
+
+test('weak map capacity preserves replacements and reclaims collected and expired entries', function (): void {
+    $cache = Cache::weakMap('bounded-weak', new CacheOptions(allowObjects: true), maxEntries: 2);
+    $object = new stdClass();
+    expect($cache->set('scalar', 'original'))->toBeTrue()
+        ->and($cache->set('weak', $object))->toBeTrue()
+        ->and($cache->set('new', 'full'))->toBeFalse()
+        ->and($cache->set('scalar', 'replacement'))->toBeTrue();
+
+    unset($object);
+    expect($cache->set('new', 'space recovered', 1))->toBeTrue()
+        ->and($cache->get('scalar'))->toBe('replacement');
+    usleep(2_000_000);
+    expect($cache->set('another', 'expired record reclaimed'))->toBeTrue()
+        ->and($cache->get('new'))->toBeNull()
+        ->and($cache->clear())->toBeTrue()
+        ->and($cache->set('fresh', 'cleared'))->toBeTrue();
+});
+
+test('weak map byte capacity accounts for encoded values and preserves a refused replacement', function (): void {
+    $size = strlen(new CachePayloadCodec()->encode('small', null));
+    $cache = Cache::weakMap('weak-bytes', new CacheOptions(allowObjects: true), maxRetainedBytes: $size);
+    $object = new stdClass();
+    expect($cache->set('encoded', 'small'))->toBeTrue()
+        ->and($cache->set('encoded', str_repeat('large', 100)))->toBeFalse()
+        ->and($cache->get('encoded'))->toBe('small')
+        ->and($cache->set('second', 'other'))->toBeFalse()
+        ->and($cache->set('encoded', $object))->toBeTrue()
+        ->and($cache->set('second', 'other'))->toBeTrue()
+        ->and($cache->delete('second'))->toBeTrue()
+        ->and($cache->set('third', 'small'))->toBeTrue();
+});
+
+test('weak map checks admission after a suspended scalar encoding resumes', function (): void {
+    $cache = Cache::weakMap('weak-admission-race', new CacheOptions(allowObjects: true), maxEntries: 1);
+    $pending = new Fiber(fn(): bool => $cache->set('pending', [new PausingArrayCacheValue()]));
+    $pending->start();
+    expect($pending->isSuspended())->toBeTrue()
+        ->and($cache->set('current', 'first writer'))->toBeTrue();
+    $pending->resume();
+    expect($pending->getReturn())->toBeFalse()
+        ->and($cache->get('pending'))->toBeNull()
+        ->and($cache->get('current'))->toBe('first writer');
 });

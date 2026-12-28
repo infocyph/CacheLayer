@@ -414,10 +414,14 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      * @throws CacheInvalidArgumentException
      * @throws \LogicException
      */
-    public static function weakMap(string $namespace = 'default', ?CacheOptions $options = null): self
-    {
+    public static function weakMap(
+        string $namespace = 'default',
+        ?CacheOptions $options = null,
+        ?int $maxEntries = null,
+        ?int $maxRetainedBytes = null,
+    ): self {
         return new self(
-            new Adapter\WeakMapCacheAdapter($namespace),
+            new Adapter\WeakMapCacheAdapter($namespace, $maxEntries, $maxRetainedBytes),
             new FileLockProvider(),
             options: $options,
             namespace: $namespace,

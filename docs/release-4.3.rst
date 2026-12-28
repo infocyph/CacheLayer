@@ -16,6 +16,8 @@ Cache policies
   Standalone Redis and Valkey can also limit expiring commands per pipeline.
 * Process-local array storage can bound retained entries, encoded bytes,
   and tag generations. Use a non-evicting store for atomic coordination.
+* :doc:`adapters/weak-map` documents optional limits for WeakMap entries and
+  encoded payload bytes, with bounded cleanup under admission pressure.
 * ``rememberFenced()`` protects publication in a shared non-evicting array
   adapter or a SQLite-only Node cache. A peer using the same SQLite file and
   namespace can revoke the reservation by invalidating or replacing the key.
