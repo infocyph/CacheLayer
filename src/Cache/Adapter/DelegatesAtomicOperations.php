@@ -76,8 +76,14 @@ trait DelegatesAtomicOperations
         $expiresAt = $source instanceof CacheItem ? $source->expirationTimestamp() : null;
         $tags = $source instanceof CacheItem ? $source->getTagGenerations() : [];
 
-        return new CacheItem($this, $source->getKey(), $source->get(), true)
-            ->expiresAt(CachePayloadCodec::toDateTime($expiresAt))
-            ->setTagGenerations($tags);
+        $item = new CacheItem(
+            $this,
+            $source->getKey(),
+            $source->get(),
+            true,
+            CachePayloadCodec::toDateTime($expiresAt),
+        );
+
+        return $tags === [] ? $item : $item->setTagGenerations($tags);
     }
 }

@@ -8,22 +8,26 @@ use Fiber;
 
 final readonly class PausingArrayCacheValue
 {
-    public function __construct(private bool $pauseOnRead = false) {}
+    public function __construct(
+        private bool $pauseOnRead = false,
+        private bool $pauseOnWriteAfterRead = false,
+    ) {}
 
-    /** @return array{} */
+    /** @return array{pauseOnWriteAfterRead: bool} */
     public function __serialize(): array
     {
         if (!$this->pauseOnRead) {
             Fiber::suspend();
         }
 
-        return [];
+        return ['pauseOnWriteAfterRead' => $this->pauseOnWriteAfterRead];
     }
 
-    /** @param array{} $data */
+    /** @param array{pauseOnWriteAfterRead: bool} $data */
     public function __unserialize(array $data): void
     {
-        $this->pauseOnRead = true;
+        $this->pauseOnWriteAfterRead = $data['pauseOnWriteAfterRead'];
+        $this->pauseOnRead = !$this->pauseOnWriteAfterRead;
         Fiber::suspend();
     }
 }

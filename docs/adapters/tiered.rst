@@ -39,5 +39,10 @@ consumer of the coordination namespace consistently. Ordinary multi-tier
 read-through mode intentionally does not advertise atomic capability because
 independent workers could return stale upper-tier values.
 
+Within one tiered adapter instance, a mutation prevents earlier lower-tier
+reads from promoting their results. If a promotion is already saving to an
+upper tier during a mutation, later reads bypass the upper tiers until a
+successful clear reconciles the adapter.
+
 Descriptor-based APCu and ScyllaDB tiers accept the ``'atomic_mode' => true`` descriptor option.
 The final tier must expose the atomic capability; probe ``$cache->atomic()``.

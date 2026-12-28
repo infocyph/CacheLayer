@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
+use Fiber;
 use FilesystemIterator;
 use Generator;
 use RecursiveDirectoryIterator;
@@ -12,6 +13,8 @@ use RecursiveIteratorIterator;
 use ReflectionClass;
 use ReflectionProperty;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 
 $tieredFixtureCache = Cache::nullStore();
@@ -269,4 +272,41 @@ test('tiered atomic operations require authoritative-only reads', function (): v
         ->and($cache->get('key'))->toBe(2)
         ->and($atomic->getAndDelete('key'))->toBe(2)
         ->and($cache->has('key'))->toBeFalse();
+});
+
+test('tiered reads do not promote a lower-tier hit overtaken by invalidation', function (bool $bulk, bool $tag): void {
+    $upper = new ArrayCacheAdapter('tiered-promotion-race');
+    $lower = new ArrayCacheAdapter('tiered-promotion-race');
+    $cache = Cache::tiered([$upper, $lower], options: new CacheOptions(allowObjects: true));
+    expect($lower->save($lower->createItem('item')->set(new PausingArrayCacheValue(pauseOnRead: true))))->toBeTrue();
+    $reader = new Fiber(fn(): mixed => $bulk ? $cache->getMultiple(['item']) : $cache->get('item'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue()
+        ->and($tag ? $cache->invalidateTag('group') : $cache->delete('item'))->toBeTrue();
+    $reader->resume();
+
+    $stored = new ReflectionProperty($upper, 'store');
+    expect($stored->getValue($upper))->toBe([]);
+})->with([[false, false], [true, false], [false, true], [true, true]]);
+
+test('tiered promotion overtaken by a clear cannot reopen a stale upper tier', function (): void {
+    $upper = new ArrayCacheAdapter('tiered-promotion-overlap');
+    $lower = new ArrayCacheAdapter('tiered-promotion-overlap');
+    $cache = Cache::tiered([$upper, $lower], options: new CacheOptions(allowObjects: true));
+    $value = new PausingArrayCacheValue(pauseOnRead: true, pauseOnWriteAfterRead: true);
+    expect($lower->save($lower->createItem('item')->set($value)))->toBeTrue();
+
+    $reader = new Fiber(fn(): mixed => $cache->get('item'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue();
+    $reader->resume();
+    expect($reader->isSuspended())->toBeTrue()
+        ->and($cache->clear())->toBeTrue();
+    $reader->resume();
+
+    expect($upper->save($upper->createItem('item')->set('stale upper value')))->toBeTrue()
+        ->and($cache->get('item', 'miss'))->toBe('miss')
+        ->and($cache->clear())->toBeTrue()
+        ->and($upper->save($upper->createItem('item')->set('fresh upper value')))->toBeTrue()
+        ->and($cache->get('item'))->toBe('fresh upper value');
 });
