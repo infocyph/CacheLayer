@@ -18,12 +18,18 @@ final class AtomicCounters
         #[\SensitiveParameter]
         string $dsn = 'redis://127.0.0.1:6379',
         ?\Redis $client = null,
-    ): AtomicCounterStoreInterface {
+    ): RedisAtomicCounterStore {
         if (!class_exists(\Redis::class)) {
             throw new AtomicCounterException('phpredis extension not loaded');
         }
 
         return new RedisAtomicCounterStore($client ?? self::connect($dsn), $namespace);
+    }
+
+    /** @throws AtomicCounterException */
+    public static function redisCluster(\RedisCluster $client, string $namespace = 'default'): RedisAtomicCounterStore
+    {
+        return new RedisAtomicCounterStore($client, $namespace);
     }
 
     /**
@@ -34,7 +40,7 @@ final class AtomicCounters
         #[\SensitiveParameter]
         string $dsn = 'valkey://127.0.0.1:6379',
         ?\Redis $client = null,
-    ): AtomicCounterStoreInterface {
+    ): RedisAtomicCounterStore {
         return self::redis($namespace, $dsn, $client);
     }
 

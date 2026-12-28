@@ -388,8 +388,11 @@ test('Redis atomic counters preserve TTL, decrement, overflow, and invalid-value
 
     $redisFixtureRedisClient->set('cachelayer:counter:tests:out-of-range', '9223372036854775808');
     $redisFixtureRedisClient->set('cachelayer:counter:tests:malformed', '12x');
+    $redisFixtureRedisClient->lPush('cachelayer:counter:tests:wrong-type', 'unexpected');
     expect(fn () => $counters->get('out-of-range'))->toThrow(AtomicCounterException::class)
-        ->and(fn () => $counters->get('malformed'))->toThrow(AtomicCounterException::class);
+        ->and(fn () => $counters->get('malformed'))->toThrow(AtomicCounterException::class)
+        ->and(fn () => $counters->get('wrong-type'))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('missing'))->toBeNull();
 });
 
 test('Redis atomic counter initialization has exactly one winner under contention', function () use ($redisHost, $redisPort, $redisPassword, &$redisFixtureRedisClient): void {

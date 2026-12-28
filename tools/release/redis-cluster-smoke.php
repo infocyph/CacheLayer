@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Counter\AtomicCounters;
+use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -53,5 +55,36 @@ $assert($cache->get('tagged') === null, 'Redis Cluster stale tagged value surviv
 
 $assert($cache->clear(), 'Redis Cluster namespace clear failed.');
 $assert($cache->get('key-1') === null, 'Redis Cluster clear did not rotate namespace generation.');
+
+$counterClient = new RedisCluster(null, $seeds, 2.0, 2.0);
+$counterClient->setOption(RedisCluster::OPT_SLAVE_FAILOVER, RedisCluster::FAILOVER_DISTRIBUTE);
+$counters = AtomicCounters::redisCluster($counterClient, 'release-cluster');
+$counterPeer = AtomicCounters::redisCluster(new RedisCluster(null, $seeds, 2.0, 2.0), 'release-cluster');
+foreach (array_keys($values) as $key) {
+    $assert($counters->increment($key, 2, 60)->initialized, 'Redis Cluster counter was not initialized.');
+    $assert($counterPeer->decrement($key)->value === 1, 'Redis Cluster counter peer did not observe the initial value.');
+    $assert($counters->get($key) === 1 && $counters->delete($key), 'Redis Cluster counter read or delete failed.');
+}
+$assert($counters->changeBounded('limit', 1, 2, 3) === null && $counters->get('limit') === null, 'A rejected increment created a counter.');
+$assert($counters->changeBounded('limit', PHP_INT_MAX, 0, PHP_INT_MAX, 60)?->value === PHP_INT_MAX, 'Counter initialization lost precision.');
+$assert($counterPeer->changeBounded('limit', 1, 0, PHP_INT_MAX) === null, 'Counter overflow did not respect the maximum.');
+$assert(!$counterPeer->resetIfEquals('limit', PHP_INT_MAX - 1), 'A reset matched a different 64-bit value.');
+$assert($counterPeer->resetIfEquals('limit', PHP_INT_MAX, PHP_INT_MIN), 'Conditional reset lost precision.');
+$assert($counters->changeBounded('limit', -1, PHP_INT_MIN, PHP_INT_MAX) === null, 'Counter underflow did not respect the minimum.');
+$assert($counters->get('limit') === PHP_INT_MIN, 'A rejected change modified the counter.');
+$counterTtl = $counterClient->ttl('cachelayer:counter:release-cluster:limit');
+$assert(is_int($counterTtl) && $counterTtl > 0 && $counterTtl <= 60, 'Conditional reset lost the fixed TTL.');
+$assert($counters->delete('limit'), 'The bounded counter could not be deleted.');
+
+$counterClient->lPush('cachelayer:counter:release-cluster:wrong-type', 'unexpected');
+$rejected = false;
+
+try {
+    $counters->get('wrong-type');
+} catch (AtomicCounterException) {
+    $rejected = true;
+}
+$assert($rejected, 'Redis Cluster counter treated a wrong-type reply as a miss.');
+$assert($counters->delete('wrong-type'), 'The wrong-type fixture could not be deleted.');
 
 fwrite(STDOUT, "CacheLayer real Redis Cluster smoke passed.\n");

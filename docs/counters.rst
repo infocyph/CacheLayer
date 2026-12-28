@@ -7,7 +7,7 @@ shared integer state where ``get()`` followed by ``set()`` would race across
 PHP workers or application nodes: rate-limit windows, authentication lockout
 attempts, quotas, and replay-attempt counts.
 
-Use Redis or Valkey as the shared backend. Node Cache, APCu, and SQLite are not
+Use Redis, Redis Cluster, or Valkey as the shared backend. Node Cache, APCu, and SQLite are not
 distributed atomic-counter stores. Counter records live in a dedicated
 ``cachelayer:counter:<namespace>:`` keyspace, so clearing ordinary cache data
 never resets rate-limit, quota, or replay counters that happen to share the same
@@ -52,6 +52,20 @@ Valkey uses the same Redis-compatible client contract:
 .. code-block:: php
 
    $counters = AtomicCounters::valkey('rate-limits', 'valkey://127.0.0.1:6379');
+
+With Redis Cluster, pass the host-configured ``RedisCluster`` connection to
+``AtomicCounters::redisCluster($client, 'rate-limits')``. Each counter acts on
+one key in its primary's hash slot. The host chooses topology, timeouts, and
+authentication. A lost response leaves the outcome uncertain. Retrying an
+increment can apply it twice.
+
+``changeBounded($key, $by, $minimum, $maximum)`` applies a signed change only
+when its result fits the inclusive range. It returns ``null`` on rejection
+without creating or changing a counter. ``resetIfEquals($key, $expected)``
+sets a matching counter to zero and preserves its TTL. The optional
+``replacement`` and ``ttlSeconds`` parameters set a different value or
+replace the expiration. Missing and nonmatching counters return ``false``.
+Use Redis or Valkey with ``SET KEEPTTL`` support for conditional resets.
 
 Counters are not a general replacement for authoritative accounting. For
 payment, entitlement, or security decisions requiring durable auditability,

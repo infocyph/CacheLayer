@@ -229,12 +229,12 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 
 | ID | Priority | Candidate / acceptance scope | State |
 | --- | --- | --- | --- |
-| CNT01 | P1 | Native Redis Cluster counter support | Pending |
+| CNT01 | P1 | Native Redis Cluster counter support | Implemented with one key per primary hash slot. Native three-primary fixture verifies separate clients and keys across slots. |
 | CNT02 | Audit | Atomic initialize-or-increment contracts | Redis and Valkey initialize with one value-and-expiry write. Verified one initializer under separate-process contention and positive TTL rejection without a partial mutation. |
-| CNT03 | P1 | Atomic bounded increment/decrement | Pending |
-| CNT04 | P1 | Compare-and-reset counter operations | Pending |
-| CNT05 | P1 | Explicit fixed versus sliding expiration policy | Pending |
-| CNT06 | P0 | Counter overflow and malformed-state qualification | Standalone Redis and Valkey integer and expiration regressions verified. Redis Cluster qualification remains open. |
+| CNT03 | P1 | Atomic bounded increment/decrement | `changeBounded()` checks the pre-image range in one native script before applying a signed change. No mutation on rejection. |
+| CNT04 | P1 | Compare-and-reset counter operations | `resetIfEquals()` compares decimal integers exactly, retains the existing TTL by default, and supports a replacement expiration. |
+| CNT05 | P1 | Explicit fixed versus sliding expiration policy | Existing increments and bounded changes keep the fixed window. Conditional reset accepts an explicit replacement TTL. Sliding increments remain open. |
+| CNT06 | P0 | Counter overflow and malformed-state qualification | Native Redis, Valkey, and Redis Cluster verify fixed TTLs, integer boundaries, and failure handling. Native wrong-type read replies now raise `AtomicCounterException`. |
 | CNT07 | P0 | Lock scope and authority descriptors | Pending |
 | CNT08 | P0 | Native lock renewal and loss handling | Pending |
 | CNT09 | P1 | Bounded lock acquisition with deadlines | Built-in polling providers share a monotonic deadline and limit each retry sleep to the remaining wait. Synchronous calls in progress still depend on backend timeouts. |
@@ -389,10 +389,11 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P09-04 | Preserve upper-tier invalidations and qualify configurable promotion (CLU11, TIR01/04/05 and ADP12) | DATA-06/07, PERF, COMPAT-02 | Native APCu absent and duplicate keys, suspended SQLite reads and upper writes, independent tier peers and TTL bounds | Full host commit gate, 161 focused tests, and matched component samples passed. | `b868300` |
 | P10-01 | Monotonic lock polling and shared PDO acquisition loop (CNT09 and ATM11) | DATA-02/03, PERF, COMPAT-02 | Native lock handling, contention deadline regression, Sphinx and static analysis | Host and hosted verification passed. | `439ac5b` |
 | P10-02 | Redis and Valkey value-with-TTL initialization (CNT02 and CNT06) | DATA-02/03/06, TYPE, COMPAT-02 | Native regressions, existing contention/expiry/overflow tests, ACL documentation | Host and hosted verification passed. | `53509ff` |
+| P10-03 | Add Redis Cluster counters, exact bounds, and conditional reset (CNT01/03/04/06) | DATA-02/03/06, TYPE, COMPAT-02 | Three native primaries and separate clients, signed integer boundaries, exact compare, fixed TTL, malformed state, and wrong-type read replies | Native cluster smoke, 53 focused tests and 193 assertions, and clean strict Sphinx passed. | Native counter batch |
 | P11-01 | Compatible rotation of integrity keys for persisted cache records (SEC01) | SEC, COMPAT-02, DATA-06 | Active-key writes, reads with previous keys, identity binding, rollback and configuration validation | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `94bc745` |
 | P11-02 | Wire-size compression crossover, compatible formats and closure decode reuse (SEC02/04–06, OPT03/18) | SEC-04, TYPE, MEM-01, PERF, COMPAT-02 | Fit at the configured signed-record limit, bounded gzip decode, undefined version rejection, closure fixtures and Sphinx | Full host commit gate and strict Sphinx passed. | `43b9c82` |
 | P12-01 | Bound isolated memoization and preserve request/flush ownership across Fibers (MZ01/02/06–10) | MEM-07, OPS, PERF, COMPAT-02 | Concurrent same-key and distinct-key results, thrown callbacks, weak ownership, limits and Runwire Fibers | Full host commit gate passed. | `19ff4e0` |
-| P12-02 | Add isolated memoizer expiry, identities and failure policy (MZ03/04/05/08) | MEM-07, OPS, PERF, COMPAT-02 | Monotonic expiration, cached nulls, exceptional completion, cancellation, overlapping publication, flush, and argument and owner isolation | 65 focused tests and 366 assertions, strict Sphinx and matched component samples passed. | Memoization policy batch |
+| P12-02 | Add isolated memoizer expiry, identities and failure policy (MZ03/04/05/08) | MEM-07, OPS, PERF, COMPAT-02 | Monotonic expiration, cached nulls, exceptional completion, cancellation, overlapping publication, flush, and argument and owner isolation | Full host commit gate, 65 focused tests and 366 assertions, clean strict Sphinx, and matched component samples passed. | `b89b3f3` |
 | P13-01 | Collector bypass for facade and atomic operations (OBS01 and OPT21) | OBS-01, PERF, COMPAT-02 | Toggle with existing atomic capability, default-path throughput and strict Sphinx | Host and hosted Release Verification passed. The next push superseded Security & Standards. | `e06c170` |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 

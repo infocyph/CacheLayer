@@ -21,6 +21,8 @@ Cache policies
   namespace can revoke the reservation by invalidating or replacing the key.
 * :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable
   identities, and opt-in retention of exceptions.
+* :doc:`counters` documents single-key operations on native Redis Cluster,
+  optional bounded updates, and conditional resets that preserve a fixed TTL.
 
 Cluster and Node deployments
 ============================

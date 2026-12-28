@@ -10,6 +10,11 @@ use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 
 final readonly class RedisAtomicCounterStore implements AtomicCounterStoreInterface
 {
+    private const string BOUNDED_CHANGE_GUARD = <<<'LUA'
+local value = current or '0'
+if less(value, ARGV[3]) or less(ARGV[4], value) then return {'limited'} end
+LUA;
+
     private const string COUNTER_PREFIX = 'cachelayer:counter:';
 
     private const string INCREMENT_SCRIPT = <<<'LUA'
@@ -25,13 +30,42 @@ redis.call('INCRBY', KEYS[1], ARGV[1])
 return { redis.call('GET', KEYS[1]), '0' }
 LUA;
 
+    private const string RESET_SCRIPT = <<<'LUA'
+if current ~= ARGV[1] then return 0 end
+if ARGV[3] == '-1' then
+    redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
+else
+    redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+end
+return 1
+LUA;
+
+    private const string VALIDATE_COUNTER = <<<'LUA'
+local function less(left, right)
+    local negative = left:sub(1, 1) == '-'
+    if negative ~= (right:sub(1, 1) == '-') then return negative end
+    if #left ~= #right then
+        if negative then return #left > #right end
+        return #left < #right
+    end
+    if negative then return left > right end
+    return left < right
+end
+
+local current = redis.call('GET', KEYS[1])
+if current and ((current ~= '0' and not current:match('^%-?[1-9]%d*$'))
+    or less(current, '-9223372036854775808') or less('9223372036854775807', current)) then
+    return redis.error_reply('ERR invalid stored counter')
+end
+LUA;
+
     private string $namespace;
 
     /**
      * @throws AtomicCounterException
      */
     public function __construct(
-        private \Redis $client,
+        private \Redis|\RedisCluster $client,
         string $namespace = 'default',
     ) {
         if (!class_exists(\Redis::class)) {
@@ -43,6 +77,42 @@ LUA;
         } catch (CacheInvalidArgumentException $failure) {
             throw new AtomicCounterException($failure->getMessage(), 0, $failure);
         }
+    }
+
+    /**
+     * Apply a signed change only when the new value lies in the inclusive range.
+     * A missing counter starts from zero. A rejected change leaves it untouched.
+     * @throws AtomicCounterException
+     */
+    public function changeBounded(string $key, int $by, int $minimum, int $maximum, ?int $ttlSeconds = null): ?AtomicCounterValue
+    {
+        if ($by === 0 || $minimum > $maximum) {
+            throw new AtomicCounterException('A bounded counter requires a nonzero change and an ordered range.');
+        }
+
+        $mapped = $this->map($key);
+        $ttl = $this->normalizeTtl($ttlSeconds);
+        if ($by < 0) {
+            $highest = PHP_INT_MAX + $by;
+            if ($minimum > $highest) {
+                return null;
+            }
+            $lower = $minimum - $by;
+            $upper = min($maximum, $highest) - $by;
+        } else {
+            $lowest = PHP_INT_MIN + $by;
+            if ($maximum < $lowest) {
+                return null;
+            }
+            $lower = max($minimum, $lowest) - $by;
+            $upper = $maximum - $by;
+        }
+
+        $result = $this->execute(self::VALIDATE_COUNTER . "\n" . self::BOUNDED_CHANGE_GUARD . "\n" . self::INCREMENT_SCRIPT, [
+            $mapped, (string) $by, (string) $ttl, (string) $lower, (string) $upper,
+        ]);
+
+        return $result === ['limited'] ? null : $this->decodeChange($result);
     }
 
     /**
@@ -73,7 +143,28 @@ LUA;
     #[\Override]
     public function get(string $key): ?int
     {
-        return $this->readCounter($this->client->get($this->map($key)));
+        $mapped = $this->map($key);
+        if ($this->client instanceof \RedisCluster) {
+            // EVAL is routed to the slot primary, even when the host client allows replica reads.
+            $reply = $this->execute("return {redis.call('GET', KEYS[1])}", [$mapped]);
+            if (!is_array($reply) || !array_key_exists(0, $reply)) {
+                throw new AtomicCounterException('Unable to read atomic counter.');
+            }
+
+            return $this->readCounter($reply[0]);
+        }
+        $this->client->clearLastError();
+
+        try {
+            $value = $this->client->get($mapped);
+        } catch (\RedisException $failure) {
+            throw new AtomicCounterException('Unable to read atomic counter.', 0, $failure);
+        }
+        if ($value === false && is_string($this->client->getLastError())) {
+            throw new AtomicCounterException('Unable to read atomic counter.');
+        }
+
+        return $this->readCounter($value);
     }
 
     /**
@@ -89,6 +180,23 @@ LUA;
         return $this->change($key, $by, $ttlSeconds);
     }
 
+    /**
+     * Replace the expected value and preserve the current TTL unless a new TTL is supplied.
+     * @throws AtomicCounterException
+     */
+    public function resetIfEquals(string $key, int $expected, int $replacement = 0, ?int $ttlSeconds = null): bool
+    {
+        $result = $this->execute(self::VALIDATE_COUNTER . "\n" . self::RESET_SCRIPT, [
+            $this->map($key), (string) $expected, (string) $replacement, (string) $this->normalizeTtl($ttlSeconds),
+        ]);
+
+        return match ($result) {
+            1 => true,
+            0 => false,
+            default => throw new AtomicCounterException('Unable to reset atomic counter.'),
+        };
+    }
+
     private static function deleteSucceeded(mixed $result): bool
     {
         return is_int($result) && $result >= 0;
@@ -99,17 +207,14 @@ LUA;
      */
     private function change(string $key, int $by, ?int $ttlSeconds): AtomicCounterValue
     {
-        $ttl = $this->normalizeTtl($ttlSeconds);
+        $result = $this->execute(self::INCREMENT_SCRIPT, [$this->map($key), (string) $by, (string) $this->normalizeTtl($ttlSeconds)]);
 
-        try {
-            $result = $this->client->eval(
-                self::INCREMENT_SCRIPT,
-                [$this->map($key), (string) $by, (string) $ttl],
-                1,
-            );
-        } catch (\RedisException $failure) {
-            throw new AtomicCounterException('Unable to update atomic counter.', 0, $failure);
-        }
+        return $this->decodeChange($result);
+    }
+
+    /** @throws AtomicCounterException */
+    private function decodeChange(mixed $result): AtomicCounterValue
+    {
 
         if (!is_array($result) || !isset($result[0], $result[1]) || !is_string($result[0])) {
             throw new AtomicCounterException('Unable to update atomic counter.');
@@ -121,6 +226,19 @@ LUA;
         };
 
         return new AtomicCounterValue($this->parseInteger($result[0]), $initialized);
+    }
+
+    /**
+     * @param list<string> $arguments
+     * @throws AtomicCounterException
+     */
+    private function execute(string $script, array $arguments): mixed
+    {
+        try {
+            return $this->client->eval($script, $arguments, 1);
+        } catch (\RedisException|\RedisClusterException $failure) {
+            throw new AtomicCounterException('Unable to update atomic counter.', 0, $failure);
+        }
     }
 
     /**
