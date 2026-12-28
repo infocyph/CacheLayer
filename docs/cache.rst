@@ -238,6 +238,16 @@ returns and consumes one live value as one atomic backend operation. CacheLayer
 never implements these methods as public ``has()/get()`` followed by
 ``set()/delete()``.
 
+``coordinationCapabilities()`` reports the effective atomic adapter and its
+consistency domain. Its ``atomic`` entry is ``null`` when the configured cache
+does not expose an atomic capability. For a delegating pool, the descriptor
+identifies the adapter that performs the operation. The ``lock`` entry reports
+the configured provider, its effective provider after fallback, its domain,
+and whether ownership uses an expiring lease. Custom backends report an
+adapter- or provider-defined domain. The descriptor reads local configuration
+and describes the operation's scope. The application still configures and
+qualifies its deployment topology.
+
 The supported facade backends are:
 
 ==========================  ===========  ======================================================

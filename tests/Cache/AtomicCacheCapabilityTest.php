@@ -8,6 +8,9 @@ use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Infocyph\CacheLayer\Cache\AtomicCacheProviderInterface;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Cache\Lock\FileLockProvider;
+use Infocyph\CacheLayer\Cache\Lock\PdoLockProvider;
+use Infocyph\CacheLayer\Cache\Lock\RedisLockProvider;
 use Infocyph\CacheLayer\Cache\Metrics\InMemoryCacheMetricsCollector;
 
 test('cache exposes atomic capability only when the adapter guarantees it', function () {
@@ -42,6 +45,35 @@ test('composite stores do not advertise atomic capability', function () {
     ], namespace: 'atomic-tiered');
 
     expect($tiered->atomic())->toBeNull();
+});
+
+test('coordination capabilities report the effective atomic adapter and an absent capability', function (): void {
+    $adapter = new ArrayCacheAdapter('coordination-authority');
+    $nested = Cache::tiered([new \Infocyph\CacheLayer\Cache\Adapter\TieredCacheAdapter([$adapter])]);
+    $bounded = Cache::memory('bounded-scope', maxEntries: 1);
+
+    expect($nested->coordinationCapabilities()['atomic'])->toBe([
+        'adapter' => ArrayCacheAdapter::class,
+        'scope' => 'instance',
+    ])->and($bounded->coordinationCapabilities()['atomic'])->toBeNull();
+});
+
+test('coordination capabilities identify the effective lock and its lease semantics', function (): void {
+    $cache = Cache::pdo(pdo: new PDO('sqlite::memory:'));
+    expect($cache->coordinationCapabilities()['lock'])->toBe([
+        'provider' => PdoLockProvider::class,
+        'effectiveProvider' => FileLockProvider::class,
+        'scope' => 'filesystem',
+        'expiringLease' => false,
+    ]);
+
+    $cache->setLockProvider(new RedisLockProvider(new Redis()));
+    expect($cache->coordinationCapabilities()['lock'])->toBe([
+        'provider' => RedisLockProvider::class,
+        'effectiveProvider' => RedisLockProvider::class,
+        'scope' => 'redis-primary-key',
+        'expiringLease' => true,
+    ]);
 });
 
 test('set if absent has one-winner semantics and preserves existing values', function () {

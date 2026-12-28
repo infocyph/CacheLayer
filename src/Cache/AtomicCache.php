@@ -11,6 +11,8 @@ use Infocyph\CacheLayer\Cache\Adapter\ConditionalAtomicCachePoolInterface;
 use Infocyph\CacheLayer\Cache\Adapter\InternalCachePoolInterface;
 use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsCollectorInterface;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
+use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Psr\Cache\CacheItemInterface;
 use Throwable;
 
@@ -66,6 +68,37 @@ final class AtomicCache implements AtomicCacheInterface
         $this->metric($stored ? 'atomic_compare_and_set_success' : 'atomic_compare_and_set_miss');
 
         return $stored;
+    }
+
+    /** @return array{adapter: class-string, scope: string} */
+    public function describeAuthority(): array
+    {
+        $adapter = $this->adapter;
+        while ($adapter instanceof NodeCacheAdapter || $adapter instanceof Adapter\TieredCacheAdapter) {
+            $authority = $adapter->atomicAuthority();
+            if ($authority === null) {
+                break;
+            }
+            $adapter = $authority;
+        }
+
+        return [
+            'adapter' => $adapter::class,
+            'scope' => match ($adapter::class) {
+                Adapter\ArrayCacheAdapter::class, Adapter\WeakMapCacheAdapter::class => 'instance',
+                Adapter\ApcuCacheAdapter::class => 'apcu-segment',
+                Adapter\SharedMemoryCacheAdapter::class => 'system-v-segment',
+                Adapter\FileCacheAdapter::class, Adapter\PhpFilesCacheAdapter::class => 'filesystem',
+                Adapter\MemcachedCacheAdapter::class => 'memcached-key',
+                Adapter\RedisCacheAdapter::class, Adapter\ValkeyCacheAdapter::class => 'redis-primary-key',
+                Adapter\RedisClusterCacheAdapter::class => 'redis-cluster-slot',
+                Adapter\MongoDbCacheAdapter::class => 'mongodb-document',
+                Adapter\ScyllaDbCacheAdapter::class => 'scylla-partition',
+                Adapter\PdoCacheAdapter::class => 'pdo-table',
+                NodeSqliteCacheAdapter::class => 'node-sqlite-database',
+                default => 'adapter-defined',
+            },
+        ];
     }
 
     /**

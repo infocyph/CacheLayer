@@ -52,6 +52,12 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         }
     }
 
+    /** @internal */
+    public function atomicAuthority(): ?AtomicCachePoolInterface
+    {
+        return $this->l1 === null ? $this->l2 : null;
+    }
+
     /**
      * @throws Throwable
      */
@@ -358,11 +364,6 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         $this->checkL1Update($stored, $version);
 
         return $stored;
-    }
-
-    private function atomicAuthority(): ?AtomicCachePoolInterface
-    {
-        return $this->l1 === null ? $this->l2 : null;
     }
 
     /**

@@ -462,6 +462,44 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
+     * Describe the effective adapter and lock scopes without probing the backend.
+     * @return array{
+     *     atomic: array{adapter: class-string, scope: string}|null,
+     *     lock: array{provider: class-string, effectiveProvider: class-string, scope: string, expiringLease: bool|null}
+     * }
+     */
+    public function coordinationCapabilities(): array
+    {
+        $this->atomic();
+        $provider = $this->lockProvider;
+        $effective = $provider;
+        while ($effective instanceof PdoLockProvider) {
+            $fallback = $effective->effectiveLockProvider();
+            if ($fallback === $effective) {
+                break;
+            }
+            $effective = $fallback;
+        }
+        [$scope, $expiring] = match ($effective::class) {
+            FileLockProvider::class => ['filesystem', false],
+            PdoLockProvider::class => ['pdo-session', false],
+            RedisLockProvider::class => ['redis-primary-key', true],
+            MemcachedLockProvider::class => ['memcached-key', true],
+            default => ['provider-defined', null],
+        };
+
+        return [
+            'atomic' => $this->atomicCapability?->describeAuthority(),
+            'lock' => [
+                'provider' => $provider::class,
+                'effectiveProvider' => $effective::class,
+                'scope' => $scope,
+                'expiringLease' => $expiring,
+            ],
+        ];
+    }
+
+    /**
      * @throws CacheBackendException
      * @throws CacheInvalidArgumentException
      */

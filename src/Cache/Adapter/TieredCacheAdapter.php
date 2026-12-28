@@ -72,6 +72,18 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         }
     }
 
+    /** @internal */
+    public function atomicAuthority(): ?AtomicCachePoolInterface
+    {
+        if (count($this->pools) !== 1) {
+            return null;
+        }
+        $pool = $this->pools[0];
+
+        return $pool instanceof AtomicCachePoolInterface
+            && (!$pool instanceof ConditionalAtomicCachePoolInterface || $pool->supportsAtomicCache()) ? $pool : null;
+    }
+
     #[\Override]
     public function clear(): bool
     {
@@ -268,17 +280,6 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         }
 
         return $success;
-    }
-
-    private function atomicAuthority(): ?AtomicCachePoolInterface
-    {
-        if (count($this->pools) !== 1) {
-            return null;
-        }
-        $pool = $this->pools[0];
-
-        return $pool instanceof AtomicCachePoolInterface
-            && (!$pool instanceof ConditionalAtomicCachePoolInterface || $pool->supportsAtomicCache()) ? $pool : null;
     }
 
     private function canReadUpperTiers(): bool

@@ -265,8 +265,10 @@ LUA;
     public function getItem(string $key): CacheItem
     {
         $mapped = $this->map($key);
-        $raw = $this->requiresValidRecords() ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped);
-        if (is_string($raw)) {
+        $raw = AdapterValueNormalizer::nullableString(
+            $this->requiresValidRecords() ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped),
+        );
+        if ($raw !== null) {
             $record = $this->decodeRecordFromBlob($raw, $key);
             if ($record !== null) {
                 return $this->genericItemFromRecord($key, $record);
@@ -331,10 +333,12 @@ LUA;
         }
 
         $prefixed = array_map($this->map(...), $keys);
-        $response = $this->requiresValidRecords()
-            ? $this->redis->eval(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $prefixed, count($prefixed))
-            : $this->redis->mget($prefixed);
-        $rawVals = AdapterValueNormalizer::requireBatch($response, count($keys));
+        $rawVals = AdapterValueNormalizer::requireBatch(
+            $this->requiresValidRecords()
+                ? $this->redis->eval(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $prefixed, count($prefixed))
+                : $this->redis->mget($prefixed),
+            count($keys),
+        );
 
         $items = [];
         $stale = [];
@@ -490,15 +494,15 @@ LUA;
         }
 
         $tagKeys = array_map(fn(int|string $tag): string => $this->mapTag((string) $tag), array_keys($record->tags));
-        $result = $this->redis->eval(
+        $deleted = RedisValueGuard::conditionalDeletionResult($this->redis->eval(
             RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
             [$mapped, ...$tagKeys, $raw, ...array_values($record->tags)],
             1 + count($tagKeys),
-        );
-        if ($result === -1) {
+        ));
+        if ($deleted === null) {
             return $this->genericMiss($key);
         }
-        if (!RedisValueGuard::conditionalResult($result)) {
+        if (!$deleted) {
             throw new RuntimeException('The cache record changed during atomic consumption.');
         }
 

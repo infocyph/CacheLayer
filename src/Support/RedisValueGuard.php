@@ -42,6 +42,12 @@ return current
 LUA;
 
     /** @throws \RuntimeException */
+    public static function conditionalDeletionResult(mixed $result): ?bool
+    {
+        return $result === -1 ? null : self::conditionalResult($result);
+    }
+
+    /** @throws \RuntimeException */
     public static function conditionalResult(mixed $result): bool
     {
         if ($result !== 0 && $result !== 1) {
