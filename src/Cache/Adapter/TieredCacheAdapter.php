@@ -29,6 +29,8 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 
     private int $mutationVersion = 0;
 
+    private ?CacheMetricsCollectorInterface $tierMetrics = null;
+
     /**
      * @param list<InternalCachePoolInterface> $pools
      * @param array<array-key, mixed> $upperTierTtlSeconds
@@ -103,6 +105,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     {
         $this->assertOptionsCompatible($options);
         parent::configureOptions($options);
+        $this->tierMetrics = $options->detailedMetrics ? $this->metrics : null;
         foreach ($this->pools as $pool) {
             if ($pool instanceof AbstractCacheAdapter) {
                 $pool->configureOptions($options);
@@ -158,7 +161,9 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         $version = $this->mutationVersion;
         foreach ($this->readablePools() as $index => $pool) {
             $item = $pool->getItem($key);
-            if (!$item->isHit()) {
+            $hit = $item->isHit();
+            $this->tierMetrics?->increment(self::class, 'tier_' . $index . ($hit ? '_hits' : '_misses'));
+            if (!$hit) {
                 continue;
             }
 
@@ -209,6 +214,8 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 
             $fetched = $pool->multiFetch($remaining);
             [$hits, $remaining] = $this->extractHits($remaining, $fetched);
+            $this->tierMetrics?->increment(self::class, 'tier_' . $index . '_hits', count($hits));
+            $this->tierMetrics?->increment(self::class, 'tier_' . $index . '_misses', count($remaining));
             foreach ($hits as $key => $item) {
                 $results[$key] = $item;
             }
@@ -315,10 +322,6 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      */
     private function invalidateSkippedL1(array $keys, bool $written): bool
     {
-        if (count($this->pools) === 1) {
-            return $written;
-        }
-
         $invalidated = $this->pools[0]->deleteItems($keys);
 
         return $written && $invalidated;
@@ -372,7 +375,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     /** @return array<int, InternalCachePoolInterface> */
     private function readablePools(): array
     {
-        if ($this->canReadUpperTiers() || count($this->pools) === 1) {
+        if ($this->canReadUpperTiers()) {
             return $this->pools;
         }
 
@@ -414,16 +417,18 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      */
     private function savePromotion(int $index, CacheItem|array $items): bool
     {
-        if ($items instanceof CacheItem) {
-            return $this->saveOneIntoPool($index, $items);
+        $saved = is_array($items) ? $this->saveIntoPool($index, $items) : $this->saveOneIntoPool($index, $items);
+        $this->tierMetrics?->increment(
+            self::class,
+            'tier_' . $index . ($saved ? '_promoted_keys' : '_failed_promotion_keys'),
+            is_array($items) ? count($items) : 1,
+        );
+        if ($saved && is_array($items)) {
+            $this->metrics->increment(self::class, 'promotion_batch');
+            $this->metrics->increment(self::class, 'promotion_keys', count($items));
         }
-        if (!$this->saveIntoPool($index, $items)) {
-            return false;
-        }
-        $this->metrics->increment(self::class, 'promotion_batch');
-        $this->metrics->increment(self::class, 'promotion_keys', count($items));
 
-        return true;
+        return $saved;
     }
 
     /**

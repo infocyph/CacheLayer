@@ -117,6 +117,30 @@ test('tier TTL configuration rejects a nonpositive cap or a cap on the authority
         ->toThrow(\InvalidArgumentException::class);
 });
 
+test('detailed tier metrics count examined keys and promotion outcomes', function (): void {
+    $upper = new ArrayCacheAdapter('metrics-upper', maxRetainedBytes: 256);
+    $lower = new ArrayCacheAdapter('metrics-authority');
+    $cache = Cache::tiered([$upper, $lower], options: new CacheOptions(detailedMetrics: true));
+    $large = str_repeat('a', 4_096);
+    $lower->save($lower->createItem('first')->set('first'));
+    $lower->save($lower->createItem('batch')->set('batch'));
+    $lower->save($lower->createItem('large')->set($large));
+
+    expect($cache->get('first'))->toBe('first')
+        ->and($cache->get('first'))->toBe('first')
+        ->and($cache->getMultiple(['batch', 'missing']))->toBe(['batch' => 'batch', 'missing' => null])
+        ->and($cache->get('large'))->toBe($large);
+
+    $metrics = $cache->exportMetrics()['tiered'] ?? [];
+    expect($metrics['tier_0_hits'] ?? 0)->toBe(1)
+        ->and($metrics['tier_0_misses'] ?? 0)->toBe(4)
+        ->and($metrics['tier_1_hits'] ?? 0)->toBe(3)
+        ->and($metrics['tier_1_misses'] ?? 0)->toBe(1)
+        ->and($metrics['tier_0_promoted_keys'] ?? 0)->toBe(2)
+        ->and($metrics['tier_0_failed_promotion_keys'] ?? 0)->toBe(1)
+        ->and($metrics['promotion_batch'] ?? 0)->toBe(1);
+});
+
 test('tiered cache supports descriptor array tiers', function () {
     $cache = Cache::tiered([
         ['driver' => 'memory', 'namespace' => 'tiered-l1'],

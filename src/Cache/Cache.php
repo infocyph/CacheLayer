@@ -25,6 +25,7 @@ use Throwable;
 
 final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProviderInterface
 {
+    use CacheBackendOperations;
     use ResolvesCacheValues;
 
     private readonly bool $authoritative;
@@ -449,7 +450,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function clear(): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->clear());
+        return $this->backendBool(fn(): bool => $this->adapter->clear(), 'clear');
     }
 
     /**
@@ -458,7 +459,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function commit(): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->commit());
+        return $this->backendBool(fn(): bool => $this->adapter->commit(), 'commit');
     }
 
     /**
@@ -507,7 +508,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function delete(string $key): bool
     {
         CacheInput::key($key);
-        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItem($key));
+        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItem($key), 'delete');
         $this->metric('delete');
 
         return $deleted;
@@ -531,7 +532,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function deleteItems(array $keys): bool
     {
         $keys = CacheInput::keys($keys, $this->options->maxBatchKeys);
-        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys));
+        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys), 'delete_batch');
         $this->metric('delete_batch');
         $this->metric('delete_batch_keys', count($keys));
 
@@ -551,7 +552,13 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function exportMetrics(): array
     {
-        $snapshot = $this->readableMetricsSnapshot($this->metrics?->export() ?? []);
+        $counters = $this->metrics?->export() ?? [];
+        if ($this->metrics !== null && $this->options->detailedMetrics
+            && ($this->adapter instanceof Adapter\ArrayCacheAdapter || $this->adapter instanceof Adapter\WeakMapCacheAdapter)) {
+            $adapterClass = $this->adapter::class;
+            $counters[$adapterClass] = $this->adapter->capacityMetrics() + ($counters[$adapterClass] ?? []);
+        }
+        $snapshot = $this->readableMetricsSnapshot($counters);
         if ($this->metricsExportHook !== null) {
             ($this->metricsExportHook)($snapshot);
         }
@@ -589,6 +596,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $item = $this->backend(
             fn(): CacheItemInterface => $this->adapter->getItem($key),
             $this->miss($key),
+            'read',
         );
 
         return $this->validateTagSnapshot($item);
@@ -607,7 +615,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
             return [];
         }
 
-        $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), []);
+        $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), [], 'read_batch');
         $byIdentity = [];
         foreach ($fetched as $item) {
             $byIdentity["key:\0" . $item->getKey()] = $item;
@@ -685,7 +693,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function invalidateTags(array $tags): bool
     {
         $tags = CacheInput::tags($tags);
-        $invalidated = $this->backendBool(fn(): bool => $this->adapter->rotateTagGenerations($tags));
+        $invalidated = $this->backendBool(fn(): bool => $this->adapter->rotateTagGenerations($tags), 'invalidate_tags');
         $this->metric(count($tags) === 1 ? 'tag_invalidate' : 'tag_invalidate_batch');
 
         return $invalidated;
@@ -751,7 +759,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function save(CacheItemInterface $item): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->save($item));
+        return $this->backendBool(fn(): bool => $this->adapter->save($item), 'write');
     }
 
     /**
@@ -760,7 +768,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function saveDeferred(CacheItemInterface $item): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->saveDeferred($item));
+        return $this->backendBool(fn(): bool => $this->adapter->saveDeferred($item), 'queue_write');
     }
 
     /**
@@ -837,7 +845,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         foreach ($normalized as [$key, $value]) {
             $items["key:\0" . $key] = $this->adapter->createItem($key)->set($value)->expiresAfter($ttlSeconds);
         }
-        $saved = $this->backendBool(fn(): bool => $this->adapter->saveItems($items));
+        $saved = $this->backendBool(fn(): bool => $this->adapter->saveItems($items), 'write_batch');
         $this->metric('set_batch');
         $this->metric('set_batch_keys', count($items));
 
@@ -906,35 +914,12 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
-     * @template T
-     * @param callable(): T $operation
-     * @param T $fallback
-     * @return T
-     * @throws CacheBackendException
-     */
-    private function backend(callable $operation, mixed $fallback): mixed
-    {
-        try {
-            return $operation();
-        } catch (Throwable $failure) {
-            $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
-
-            return $fallback;
-        }
-    }
-
-    /**
      * @param callable(): bool $operation
      * @throws CacheBackendException
      */
-    private function backendBool(callable $operation): bool
+    private function backendBool(callable $operation, string $name): bool
     {
-        $result = $this->backend($operation, null);
+        $result = $this->backend($operation, null, $name);
         if ($result === false) {
             $this->metric('backend_failure');
         }
@@ -956,6 +941,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $stored = $this->backend(
             fn(): array => $this->adapter->getTagGenerations($tags),
             null,
+            'tag_generations',
         );
         if (!is_array($stored)) {
             return null;
@@ -983,17 +969,11 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $generations = $this->backend(
             fn(): array => $this->adapter->getTagGenerations(array_map(strval(...), array_keys($tags))),
             [],
+            'tag_generations',
         );
         $this->metric('tag_generation_fetch_batch');
 
         return $generations;
-    }
-
-    private function metric(string $name, int $amount = 1): void
-    {
-        if ($amount > 0) {
-            $this->metrics?->increment($this->adapter::class, $name, $amount);
-        }
     }
 
     private function miss(string $key): CacheItemInterface

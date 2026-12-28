@@ -74,7 +74,7 @@ trait ResolvesCacheValues
         $reservation = $authority->reserveFenced($key, $tags);
 
         try {
-            $value = $resolver();
+            $value = $this->invokeResolver($resolver);
             if ($ttl === null || $ttl > 0) {
                 $ttlSeconds = CacheInput::jitteredTtl($ttl, $this->options->rememberTtlJitterPercent);
                 $record = new CacheItem($authority, $key)->set($value)
@@ -164,6 +164,39 @@ trait ResolvesCacheValues
     }
 
     /**
+     * @template T
+     * @param callable(): T $resolver
+     * @return T
+     */
+    private function invokeResolver(callable $resolver, ?FreshnessPolicy $policy = null): mixed
+    {
+        $detailed = $this->options->detailedMetrics && $this->metrics !== null;
+        if (!$detailed && $policy?->adaptive !== true) {
+            return $resolver();
+        }
+
+        $started = hrtime(true);
+        $resolved = false;
+
+        try {
+            $value = $resolver();
+            $resolved = true;
+        } finally {
+            $elapsed = hrtime(true) - $started;
+            if ($detailed) {
+                $this->metricDuration('resolver', $elapsed);
+                $this->metric('resolver_exceptions', (int) !$resolved);
+            }
+        }
+
+        if ($policy?->adaptive === true) {
+            $policy->observeResolution($elapsed / 1_000_000_000);
+        }
+
+        return $value;
+    }
+
+    /**
      * @param callable(): mixed $resolver
      * @param list<string> $tags
      * @param callable(Throwable): bool $allowStaleOn
@@ -242,6 +275,7 @@ trait ResolvesCacheValues
                 $this->options->rememberLockLeaseSeconds,
             ),
             null,
+            'lock_acquire',
         );
         $this->metric($lock === null ? 'lock_timeout' : 'lock_acquired');
 
@@ -249,6 +283,7 @@ trait ResolvesCacheValues
             $item = $this->getItem($key);
             if ($item->isHit() && ($policy === null || !$policy->needsRefresh($item, $refreshExpiration))) {
                 $this->metric('remember_hit');
+                $this->metric('remember_hit_after_lock_wait', (int) $this->options->detailedMetrics);
 
                 return $item->get();
             }
@@ -264,7 +299,7 @@ trait ResolvesCacheValues
                     $this->lockProvider->release($lock);
 
                     return true;
-                }, false);
+                }, false, 'lock_release');
             }
         }
     }
@@ -288,15 +323,11 @@ trait ResolvesCacheValues
         if ($lock === null) {
             $this->metric('remember_unlocked_compute');
         }
-        $started = $policy?->adaptive === true ? hrtime(true) : null;
-
-        $value = $resolver();
-        if ($policy !== null && $started !== null) {
-            $policy->observeResolution((hrtime(true) - $started) / 1_000_000_000);
-        }
+        $value = $this->invokeResolver($resolver, $policy);
         if ($lock !== null && !$this->backend(
             fn(): bool => $this->lockProvider->refresh($lock, $this->options->rememberLockLeaseSeconds),
             false,
+            'lock_refresh',
         )) {
             $this->metric('lock_refresh_failure');
             $this->metric('remember_discarded_after_lock_loss');

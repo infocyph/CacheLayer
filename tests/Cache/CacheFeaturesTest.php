@@ -611,6 +611,37 @@ test('facade and atomic metrics can be disabled and re-enabled', function (): vo
         ->and($cache->exportMetrics()['array']['get'] ?? 0)->toBe(0);
 });
 
+test('detailed metrics time backend and resolver operations without changing their results', function (): void {
+    $cache = Cache::memory('metrics-detail', new CacheOptions(detailedMetrics: true));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected an atomic memory cache.');
+
+    expect($cache->get('missing'))->toBeNull()
+        ->and($cache->set('entry', 1))->toBeTrue()
+        ->and($atomic->getAndDelete('entry'))->toBe(1)
+        ->and($cache->remember('resolved', static function (): int {
+            usleep(1_000);
+
+            return 2;
+        }))->toBe(2)
+        ->and($cache->remember('resolved', static fn(): int => 3))->toBe(2)
+        ->and(fn(): mixed => $cache->remember('failure', static fn(): never => throw new RuntimeException('resolver failed')))
+        ->toThrow(RuntimeException::class, 'resolver failed');
+
+    $metrics = $cache->exportMetrics()['array'] ?? [];
+    expect($metrics['read_timed'] ?? 0)->toBeGreaterThanOrEqual(5)
+        ->and($metrics['write_timed'] ?? 0)->toBe(2)
+        ->and($metrics['atomic_get_and_delete_timed'] ?? 0)->toBe(1)
+        ->and($metrics['lock_acquire_timed'] ?? 0)->toBe(2)
+        ->and($metrics['resolver_timed'] ?? 0)->toBe(2)
+        ->and($metrics['resolver_microseconds'] ?? 0)->toBeGreaterThanOrEqual(1_000)
+        ->and($metrics['resolver_exceptions'] ?? 0)->toBe(1)
+        ->and($metrics['backend_failure'] ?? 0)->toBe(0);
+
+    $cache->setMetricsCollector(null);
+    expect($cache->get('resolved'))->toBe(2)
+        ->and($cache->exportMetrics())->toBe([]);
+});
+
 test('metrics export hook receives snapshot', function () use (&$featuresFixtureCache): void {
     $snapshot = null;
 

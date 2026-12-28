@@ -26,6 +26,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
 
     private int $activeResolvers = 0;
 
+    private int $capacityEvictions = 0;
+
     private bool $codecCanYield = false;
 
     /** @var array<int|string, string> */
@@ -146,6 +148,20 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $this->store[$mapped] = $blob;
 
         return true;
+    }
+
+    /**
+     * @internal
+     * @return array<string, int>
+     */
+    public function capacityMetrics(): array
+    {
+        $metrics = ['retained_entries' => count($this->store), 'capacity_evictions' => $this->capacityEvictions];
+        if ($this->maxRetainedBytes !== null) {
+            $metrics['retained_encoded_bytes'] = $this->storedBytes;
+        }
+
+        return $metrics;
     }
 
     #[\Override]
@@ -531,6 +547,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
                 return false;
             }
             $this->removeRecord($oldest);
+            ++$this->capacityEvictions;
         }
 
         $this->store[$mapped] = $blob;

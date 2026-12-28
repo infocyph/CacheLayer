@@ -131,6 +131,20 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return $this->persistItem($item, $expiration, $mutation);
     }
 
+    /**
+     * @internal
+     * @return array<string, int>
+     */
+    public function capacityMetrics(): array
+    {
+        $metrics = ['retained_entries' => count($this->scalarStore) + count($this->weakRefs)];
+        if ($this->maxRetainedBytes !== null) {
+            $metrics['retained_encoded_bytes'] = $this->encodedBytes;
+        }
+
+        return $metrics;
+    }
+
     #[\Override]
     public function clear(): bool
     {

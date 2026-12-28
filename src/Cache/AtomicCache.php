@@ -14,11 +14,12 @@ use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
 use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Psr\Cache\CacheItemInterface;
-use Throwable;
 
 /** @internal Exposed through AtomicCacheProviderInterface::atomic(). */
 final class AtomicCache implements AtomicCacheInterface
 {
+    use CacheBackendOperations;
+
     public function __construct(
         private readonly AtomicCachePoolInterface $adapter,
         private readonly CacheOptions $options,
@@ -64,6 +65,7 @@ final class AtomicCache implements AtomicCacheInterface
         $stored = $this->backend(
             fn(): bool => $this->adapter->atomicCompareAndSet($key, $expected, $item),
             false,
+            'atomic_compare_and_set',
         );
         $this->metric($stored ? 'atomic_compare_and_set_success' : 'atomic_compare_and_set_miss');
 
@@ -112,6 +114,7 @@ final class AtomicCache implements AtomicCacheInterface
         $item = $this->backend(
             fn(): CacheItemInterface => $this->adapter->atomicGetAndDelete($key),
             $this->adapter->createItem($key),
+            'atomic_get_and_delete',
         );
         $this->metric('atomic_get_and_delete');
         if (!$item->isHit()) {
@@ -147,6 +150,7 @@ final class AtomicCache implements AtomicCacheInterface
         $stored = $this->backend(
             fn(): bool => $this->adapter->atomicSetIfAbsent($item),
             false,
+            'atomic_set_if_absent',
         );
         $this->metric($stored ? 'atomic_set_if_absent_success' : 'atomic_set_if_absent_miss');
 
@@ -157,33 +161,5 @@ final class AtomicCache implements AtomicCacheInterface
     public function setMetricsCollector(?CacheMetricsCollectorInterface $metrics): void
     {
         $this->metrics = $metrics;
-    }
-
-    /**
-     * @template T
-     * @param callable(): T $operation
-     * @param T $fallback
-     * @return T
-     * @throws CacheBackendException
-     */
-    private function backend(callable $operation, mixed $fallback): mixed
-    {
-        try {
-            return $operation();
-        } catch (Throwable $failure) {
-            $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
-
-            return $fallback;
-        }
-    }
-
-    private function metric(string $name): void
-    {
-        $this->metrics?->increment($this->adapter::class, $name);
     }
 }

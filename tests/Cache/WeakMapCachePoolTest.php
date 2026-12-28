@@ -166,7 +166,7 @@ test('weak map capacity preserves replacements and reclaims collected and expire
 
 test('weak map byte capacity accounts for encoded values and preserves a refused replacement', function (): void {
     $size = strlen(new CachePayloadCodec()->encode('small', null));
-    $cache = Cache::weakMap('weak-bytes', new CacheOptions(allowObjects: true), maxRetainedBytes: $size);
+    $cache = Cache::weakMap('weak-bytes', new CacheOptions(allowObjects: true, detailedMetrics: true), maxRetainedBytes: $size);
     $object = new stdClass();
     expect($cache->set('encoded', 'small'))->toBeTrue()
         ->and($cache->set('encoded', str_repeat('large', 100)))->toBeFalse()
@@ -176,6 +176,9 @@ test('weak map byte capacity accounts for encoded values and preserves a refused
         ->and($cache->set('second', 'other'))->toBeTrue()
         ->and($cache->delete('second'))->toBeTrue()
         ->and($cache->set('third', 'small'))->toBeTrue();
+    $metrics = $cache->exportMetrics()['weak_map'] ?? [];
+    expect($metrics['retained_entries'] ?? null)->toBe(2)
+        ->and($metrics['retained_encoded_bytes'] ?? null)->toBe($size);
 });
 
 test('weak map checks admission after a suspended scalar encoding resumes', function (): void {

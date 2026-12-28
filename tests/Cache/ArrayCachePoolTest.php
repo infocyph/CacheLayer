@@ -248,7 +248,7 @@ test('bounded memory uses FIFO by last write for disposable entries', function (
 test('bounded memory accounts for encoded bytes after writes, deletion and clear', function (): void {
     $value = str_repeat('x', 20);
     $limit = 2 * strlen(new CachePayloadCodec()->encode($value, null));
-    $cache = Cache::memory('bounded-bytes', maxRetainedBytes: $limit);
+    $cache = Cache::memory('bounded-bytes', new CacheOptions(detailedMetrics: true), maxRetainedBytes: $limit);
 
     expect($cache->setMultiple(['a' => $value, 'b' => $value]))->toBeTrue()
         ->and($cache->set('a', str_repeat('x', $limit)))->toBeFalse()
@@ -262,6 +262,10 @@ test('bounded memory accounts for encoded bytes after writes, deletion and clear
         ->and($cache->setMultiple(['e' => $value, 'f' => $value]))->toBeTrue()
         ->and($cache->get('e'))->toBe($value)
         ->and($cache->get('f'))->toBe($value);
+    $metrics = $cache->exportMetrics()['array'] ?? [];
+    expect($metrics['retained_entries'] ?? null)->toBe(2)
+        ->and($metrics['retained_encoded_bytes'] ?? null)->toBe($limit)
+        ->and($metrics['capacity_evictions'] ?? null)->toBe(1);
 });
 
 test('bounded memory retains existing tag generations at capacity', function (): void {

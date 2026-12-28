@@ -32,6 +32,7 @@ final readonly class CacheOptions
         array $previousIntegrityKeys = [],
         public ?int $redisPipelineChunkSize = null,
         public ?int $maxBatchKeys = null,
+        public bool $detailedMetrics = false,
     ) {
         if ($integrityKey === '') {
             throw new CacheInvalidArgumentException('The payload integrity key must be null or non-empty.');

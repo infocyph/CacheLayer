@@ -371,6 +371,29 @@ disabled, ``exportMetrics()`` returns an empty snapshot and still calls any
 configured export hook. Pass a collector to resume counting. Node and tier
 adapters manage their own metrics separately.
 
+Set ``CacheOptions(detailedMetrics: true)`` for timings and additional counters.
+For each backend call type, ``<name>_timed`` counts completed attempts, including
+failures, and ``<name>_microseconds`` accumulates elapsed time. Examples include
+``read_timed``, ``write_batch_microseconds``, and ``lock_acquire_timed``. Divide
+the elapsed total by the sample count for the mean. Resolver metrics count only
+actual resolver calls, including exceptions. ``remember_hit_after_lock_wait``
+counts reads satisfied by the second cache check. Metric labels contain no keys
+or values.
+
+Tier snapshots count hits and misses per examined key and successful or refused
+promotions per destination tier, for example ``tier_0_hits`` and
+``tier_0_promoted_keys``. Array and WeakMap snapshots report retained entries.
+``retained_encoded_bytes`` appears when an encoded-byte budget is configured and
+measures stored payloads. Array caches also report cumulative capacity evictions.
+
+For OpenTelemetry exporters, treat attempt counts and evictions as cumulative
+counters and retained entries and bytes as gauges. Convert cumulative elapsed
+microseconds to seconds. Keep these CacheLayer measurements under application
+metric names. The OpenTelemetry ``db.client.operation.duration`` histogram
+requires individual database operation samples from native driver instrumentation.
+See the `OpenTelemetry database metrics conventions
+<https://opentelemetry.io/docs/specs/semconv/db/database-metrics/#database-operation>`_.
+
 Authentication-state capability
 --------------------------------
 
