@@ -44,7 +44,11 @@ Use dedicated untagged coordination keys for these primitives. If a backend
 failure must be distinguishable from an ordinary conditional miss, construct
 the cache with ``failOpen: false``.
 
-Useful when using Redis Cluster topology.
+During slot migration, phpredis follows Redis ``ASK`` and ``MOVED`` replies.
+If the data and generation keys are temporarily split between primaries,
+Redis can reject a multi-key read. Strict mode reports that failed batch as a
+backend exception. The default mode uses the caller's fallback. Reads recover
+once the relevant keys reside on the same primary.
 
 Example
 -------

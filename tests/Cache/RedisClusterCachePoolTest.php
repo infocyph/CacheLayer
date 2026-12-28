@@ -6,6 +6,8 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Tests\Cache\Support\RedisClusterDouble;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 
 $redisClusterFixture = new class(new RedisClusterDouble(), Cache::nullStore()) {
     public function __construct(public RedisClusterDouble $cluster, public Cache $cache) {}
@@ -38,6 +40,24 @@ test('redis cluster adapter honors ttl', function () use ($redisClusterFixture):
     usleep(2_000_000);
 
     expect($redisClusterFixture->cache->get('ttl'))->toBeNull();
+});
+
+test('redis cluster distinguishes a failed batch reply from absent records', function () use ($redisClusterFixture): void {
+    $cluster = $redisClusterFixture->cluster;
+    $strict = Cache::redisCluster('cluster-tests', client: $cluster, options: new CacheOptions(failOpen: false));
+    $atomic = $strict->atomic() ?? throw new \RuntimeException('Expected atomic capability.');
+    expect($strict->set('record', 'cached'))->toBeTrue();
+
+    $cluster->failBatchRead = true;
+    expect(fn(): mixed => $strict->get('record'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['record']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $strict->setTagged('tagged', 'value', ['group']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('record', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and($redisClusterFixture->cache->get('record', 'fallback'))->toBe('fallback');
+
+    $cluster->failBatchRead = false;
+    expect($strict->getMultiple(['missing', 'record']))->toBe(['missing' => null, 'record' => 'cached'])
+        ->and($strict->get('tagged'))->toBeNull();
 });
 
 test('redis cluster adapter rejects a partial expiring transaction write', function () use ($redisClusterFixture): void {

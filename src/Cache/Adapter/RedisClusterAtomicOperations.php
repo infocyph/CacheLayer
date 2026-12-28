@@ -182,11 +182,7 @@ LUA;
         $bucket = $this->bucket($key);
         $generationKey = $this->generationKey($bucket);
         $dataKey = $this->mapData($key);
-        $values = $this->call('mget', [$generationKey, $dataKey]);
-        if (!is_array($values) || count($values) !== 2) {
-            throw new \RuntimeException('Redis Cluster atomic read returned an invalid result.');
-        }
-        $values = array_values($values);
+        $values = $this->readBatch([$generationKey, $dataKey]);
 
         return [
             'bucket' => $bucket,

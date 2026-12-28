@@ -97,8 +97,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function getItem(string $key): CacheItem
     {
         $bucket = $this->bucket($key);
-        $values = $this->call('mget', [$this->generationKey($bucket), $this->mapData($key)]);
-        $values = is_array($values) ? array_values($values) : [];
+        $values = $this->readBatch([$this->generationKey($bucket), $this->mapData($key)]);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $blob = $values[1] ?? null;
         $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
@@ -119,8 +118,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     {
         $generations = [];
         foreach ($this->groupByBucket($tags) as $group) {
-            $values = $this->call('mget', array_map($this->mapTag(...), $group));
-            $values = is_array($values) ? array_values($values) : [];
+            $values = $this->readBatch(array_map($this->mapTag(...), $group));
             foreach ($group as $index => $tag) {
                 $generations[$tag] = $this->initializeGeneration(
                     $this->mapTag($tag),
@@ -254,8 +252,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     private function fetchBucket(int $bucket, array $keys): array
     {
         $physical = [$this->generationKey($bucket), ...array_map($this->mapData(...), $keys)];
-        $values = $this->call('mget', $physical);
-        $values = is_array($values) ? array_values($values) : [];
+        $values = $this->readBatch($physical);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $items = [];
         foreach ($keys as $index => $key) {
@@ -354,6 +351,16 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     private function prefix(int $bucket): string
     {
         return $this->namespace . ':{' . $this->namespace . '-' . $bucket . '}';
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return list<mixed>
+     * @throws RuntimeException
+     */
+    private function readBatch(array $keys): array
+    {
+        return AdapterValueNormalizer::requireBatch($this->call('mget', $keys), count($keys));
     }
 
     /**

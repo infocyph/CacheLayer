@@ -19,6 +19,8 @@ final class RedisClusterDouble
 
     public bool $failTransactionCommand = false;
 
+    public bool $failBatchRead = false;
+
     private bool $transactional = false;
 
     /** @var list<bool> */
@@ -142,13 +144,13 @@ final class RedisClusterDouble
 
     /**
      * @param list<string> $keys
-     * @return list<string|false>
+     * @return list<string|false>|false
      */
-    public function mget(array $keys): array
+    public function mget(array $keys): array|false
     {
         $this->mgetCalls++;
 
-        return array_map(fn(string $key): string|false => $this->get($key), $keys);
+        return $this->failBatchRead ? false : array_map(fn(string $key): string|false => $this->get($key), $keys);
     }
 
     /** @param array<string, string> $values */
