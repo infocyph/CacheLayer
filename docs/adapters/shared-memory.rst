@@ -28,7 +28,10 @@ Notes:
 
 * atomicity is host-local; it does not coordinate separate machines
 * data is not portable across hosts
-* capacity is limited by the shared memory segment size
+* capacity is limited by the shared memory segment size. If a growing write
+  exceeds that capacity, the adapter restores the previous store under the
+  same lock before reporting failure. Size the segment for both values and
+  tag metadata because they share its capacity.
 * tagged compare-and-set can be validated safely in this adapter's local lock
   domain, but portable atomic protocols should still use dedicated untagged keys
 

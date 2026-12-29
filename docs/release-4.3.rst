@@ -67,6 +67,9 @@ Upgrading from 4.2
   Valkey caches report rejected stored records as backend failures. Use a new
   namespace or clear unsigned records before enabling the strict signed profile.
 * Native MongoDB cache collections require an acknowledged write concern.
+* :doc:`adapters/shared-memory` restores the previous store if a growing write
+  exceeds the segment's capacity. :doc:`adapters/pdo` bounds reads from native
+  payload streams using the configured stored-byte limit.
 * Existing entries keep their persisted format. The new freshness policies
   derive their deadlines from the stored expiration.
 * PHP 8.6 native CQL qualification builds the pinned upstream Scylla driver

@@ -46,4 +46,6 @@ APCu cannot compare-and-swap arbitrary serialized strings natively. The default
 mode retains its existing lock-free write path. All consumers of an atomic
 namespace must enable this mode and share the same lock directory and APCu
 segment; direct APCu writes or global APCu resets bypass coordination. APCu
-remains volatile and local, not a distributed authentication-state store.
+remains volatile and local. Segment pressure can evict a live claim or tag
+generation, including when another namespace uses the same segment. Use an
+independent durable authority for coordination that must survive cache eviction.

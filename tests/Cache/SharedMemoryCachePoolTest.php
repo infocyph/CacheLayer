@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\Adapter\SharedMemoryCacheAdapter;
-use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use ReflectionClass;
 use RuntimeException;
 
-if (! function_exists('shm_attach')) {
+if (!function_exists('shm_attach')) {
     throw new RuntimeException('System V shared memory is required for the configured cache test matrix.');
 }
 
@@ -40,6 +41,58 @@ test('shared memory adapter uses private filesystem and segment permissions', fu
     expect($permissions & 0x0002)->toBe(0);
 
     $adapter->clear();
+});
+
+test('shared memory capacity failures preserve live records and segment ownership', function (): void {
+    $namespace = 'shm-capacity-' . bin2hex(random_bytes(8));
+    $adapter = new SharedMemoryCacheAdapter($namespace, 1_048_576);
+    $cache = new Cache($adapter, options: new CacheOptions(failOpen: false));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Shared memory atomic capability is required.');
+    $oversized = str_repeat('a', 1_200_000);
+    $segment = new ReflectionClass($adapter)->getProperty('segment')->getValue($adapter);
+    $token = new ReflectionClass($adapter)->getProperty('tokenFile')->getValue($adapter);
+    if (!$segment instanceof \SysvSharedMemory || !is_string($token)) {
+        throw new RuntimeException('Expected an isolated shared memory segment.');
+    }
+
+    try {
+        expect($cache->setTagged('tracked', 'live', ['group']))->toBeTrue()
+            ->and($cache->set('primary', 'original'))->toBeTrue();
+
+        set_error_handler(static fn(int $level, string $message): bool => (
+            $level === E_WARNING && str_contains($message, 'Not enough shared memory left')
+        ));
+
+        try {
+            expect($cache->set('primary', $oversized))->toBeFalse()
+                ->and($cache->setMultiple(['secondary' => 'new', 'primary' => $oversized]))->toBeFalse()
+                ->and($atomic->setIfAbsent('claim', $oversized))->toBeFalse();
+        } finally {
+            restore_error_handler();
+        }
+
+        set_error_handler(static function (int $level, string $message): never {
+            throw new \ErrorException($message, severity: $level);
+        });
+
+        try {
+            expect(fn(): bool => $atomic->compareAndSet('primary', 'original', $oversized))->toThrow(CacheBackendException::class);
+        } finally {
+            restore_error_handler();
+        }
+
+        $peer = Cache::sharedMemory($namespace, 1_048_576);
+        expect($peer->get('primary'))->toBe('original')
+            ->and($peer->get('tracked'))->toBe('live')
+            ->and($peer->has('secondary'))->toBeFalse()
+            ->and($peer->has('claim'))->toBeFalse()
+            ->and($peer->set('primary', 'replaced'))->toBeTrue()
+            ->and($cache->get('primary'))->toBe('replaced');
+    } finally {
+        unset($peer);
+        shm_remove($segment);
+        unlink($token);
+    }
 });
 
 test('shared memory namespace clear cannot affect another namespace', function () {
@@ -187,7 +240,6 @@ test('shared memory atomic claim has one winner under process contention', funct
 
     $cache->clear();
 });
-
 
 test('shared memory atomic consume discards deferred overlays without resurrection', function () {
     $cache = Cache::sharedMemory('shm-deferred-consume');
