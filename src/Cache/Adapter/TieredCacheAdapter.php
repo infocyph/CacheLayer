@@ -88,6 +88,13 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
             && (!$pool instanceof ConditionalAtomicCachePoolInterface || $pool->supportsAtomicCache()) ? $pool : null;
     }
 
+    /** @internal */
+    public function bypassUpperTierReads(): void
+    {
+        $this->l1Readable = false;
+        ++$this->mutationVersion;
+    }
+
     #[\Override]
     public function clear(): bool
     {
@@ -238,6 +245,23 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         }
 
         return $ordered;
+    }
+
+    /**
+     * @internal
+     * @throws LogicException
+     */
+    public function reconcileUpperTiers(): bool
+    {
+        $upperPools = array_slice($this->pools, 0, -1);
+        if (in_array($this->pools[count($this->pools) - 1], $upperPools, true)) {
+            throw new LogicException('Recovery requires upper cache pools that are separate from the authority.');
+        }
+
+        return $this->mutate(
+            static fn(): bool => array_all($upperPools, static fn(InternalCachePoolInterface $pool): bool => $pool->clear()),
+            reconcile: true,
+        );
     }
 
     /** @internal Release the private first tier created by Cache::withRequestMemo(). */

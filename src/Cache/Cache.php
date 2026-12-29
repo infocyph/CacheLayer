@@ -446,6 +446,19 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
+     * Serve subsequent disposable tiered reads from the final pool.
+     * @throws \LogicException
+     */
+    public function bypassUpperTierReads(): void
+    {
+        if (!$this->adapter instanceof Adapter\TieredCacheAdapter) {
+            throw new \LogicException('Upper-tier bypass requires a tiered cache.');
+        }
+
+        $this->adapter->bypassUpperTierReads();
+    }
+
+    /**
      * @throws CacheBackendException
      */
     #[\Override]
@@ -752,6 +765,20 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function offsetUnset(mixed $offset): void
     {
         $this->delete($this->requireStringOffset($offset));
+    }
+
+    /**
+     * Discard the upper-tier contents and restore normal reads after recovery.
+     * @throws \LogicException
+     * @throws CacheBackendException
+     */
+    public function reconcileUpperTiers(): bool
+    {
+        if (!$this->adapter instanceof Adapter\TieredCacheAdapter) {
+            throw new \LogicException('Upper-tier recovery requires a tiered cache.');
+        }
+
+        return $this->backendBool($this->adapter->reconcileUpperTiers(...), 'reconcile_upper_tiers');
     }
 
     /**

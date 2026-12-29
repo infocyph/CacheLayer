@@ -162,6 +162,34 @@ test('authority-only construction initializes only the final tier', function ():
         ->and(fn(): Cache => Cache::tiered($tiers))->toThrow(CacheInvalidArgumentException::class);
 });
 
+test('disposable tier reads can bypass and reconcile upper pools without clearing the authority', function (): void {
+    $upper = new ArrayCacheAdapter('recovery-upper');
+    $authority = new ArrayCacheAdapter('recovery-authority');
+    $cache = Cache::tiered([$upper, $authority]);
+    $upper->save($upper->createItem('record')->set('stale'));
+    $authority->save($authority->createItem('record')->set('current'));
+
+    expect($cache->get('record'))->toBe('stale');
+    $cache->bypassUpperTierReads();
+    expect($cache->get('record'))->toBe('current')
+        ->and($cache->getMultiple(['record', 'missing']))->toBe(['record' => 'current', 'missing' => null])
+        ->and($upper->getItem('record')->get())->toBe('stale')
+        ->and($cache->reconcileUpperTiers())->toBeTrue()
+        ->and($upper->getItem('record')->isHit())->toBeFalse()
+        ->and($authority->getItem('record')->get())->toBe('current')
+        ->and($cache->get('record'))->toBe('current')
+        ->and($upper->getItem('record')->get())->toBe('current');
+});
+
+test('tier recovery rejects an upper pool that is also the authority', function (): void {
+    $pool = new ArrayCacheAdapter('recovery-alias');
+    $cache = Cache::tiered([$pool, $pool]);
+    $pool->save($pool->createItem('record')->set('current'));
+
+    expect($cache->reconcileUpperTiers())->toBeFalse()
+        ->and($pool->getItem('record')->get())->toBe('current');
+});
+
 test('authority-only peers ignore independent upper entries across mutation and recovery', function (): void {
     $upper = new ArrayCacheAdapter('tier-peer-upper');
     $otherUpper = new ArrayCacheAdapter('tier-peer-other-upper');
@@ -361,9 +389,15 @@ test('tier mutation failures fence reads until a complete clear', function (stri
         }
         $expected = $l2->getItem('x')->get();
         expect($cache->get('x'))->toBe($expected);
+        $l1->failure = 'clear';
+        $l1->throws = false;
+        expect($cache->reconcileUpperTiers())->toBeFalse()
+            ->and($cache->get('x'))->toBe($expected);
         $l1->failure = null;
         $cache->set('unrelated', 'recovered');
         expect($cache->get('x'))->toBe($expected)
+            ->and($cache->reconcileUpperTiers())->toBeTrue()
+            ->and($cache->get('x'))->toBe($expected)
             ->and($cache->clear())->toBeTrue()
             ->and($l1->getItem('x')->isHit())->toBeFalse()
             ->and($cache->get('x'))->toBeNull();
@@ -482,4 +516,29 @@ test('tiered promotion overtaken by a clear cannot reopen a stale upper tier', f
         ->and($cache->clear())->toBeTrue()
         ->and($upper->save($upper->createItem('item')->set('fresh upper value')))->toBeTrue()
         ->and($cache->get('item'))->toBe('fresh upper value');
+});
+
+test('reconciliation overtaking a suspended promotion leaves later reads on the authority', function (): void {
+    $upper = new ArrayCacheAdapter('recovery-promotion-upper');
+    $authority = new ArrayCacheAdapter('recovery-promotion-authority');
+    $cache = Cache::tiered([$upper, $authority], options: new CacheOptions(allowObjects: true));
+    $stale = new PausingArrayCacheValue(pauseOnRead: true, pauseOnWriteAfterRead: true);
+    expect($authority->save($authority->createItem('item')->set($stale)))->toBeTrue();
+
+    $reader = new Fiber(fn(): mixed => $cache->get('item'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue();
+    $reader->resume();
+    expect($reader->isSuspended())->toBeTrue();
+
+    $cache->bypassUpperTierReads();
+    expect($authority->save($authority->createItem('item')->set('current')))->toBeTrue()
+        ->and($cache->reconcileUpperTiers())->toBeTrue()
+        ->and($cache->get('item'))->toBe('current');
+    $reader->resume();
+
+    expect($cache->getMultiple(['item']))->toBe(['item' => 'current'])
+        ->and($cache->reconcileUpperTiers())->toBeTrue()
+        ->and($upper->getItem('item')->isHit())->toBeFalse()
+        ->and($authority->getItem('item')->get())->toBe('current');
 });

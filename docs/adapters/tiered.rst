@@ -55,5 +55,19 @@ With independent upper stores, use authoritative-only mode for reads that
 must observe mutations by other instances. Keep ordinary tiering for
 disposable cached values within their configured freshness window.
 
+For a temporary upper-store outage, the host can call
+``bypassUpperTierReads()`` on its tiered facade. New single and bulk reads use
+the final pool and its normal expiration and failure policy. Upper-tier
+promotion pauses. Writes continue to use the configured write policy.
+
+Once the stores recover, ``reconcileUpperTiers()`` clears each disposable
+upper pool and resumes normal reads after successful reconciliation. Use
+dedicated upper namespaces in storage independent from the final pool. The
+operation clears those upper namespaces and preserves the final pool. Failed
+clears keep reads bypassed, and an overlapping promotion may require another
+reconciliation. The host coordinates recovery with other facade instances
+that use the same upper stores. Use authority-only mode for cross-instance
+coordination.
+
 Descriptor-based APCu and ScyllaDB tiers accept the ``'atomic_mode' => true`` descriptor option.
 The final tier must expose the atomic capability; probe ``$cache->atomic()``.
