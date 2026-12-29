@@ -516,6 +516,49 @@ test('entry-count eviction and observed expiry release memoization byte charges'
         ->and($expiring->get($load, identity: 'first'))->toBe($other());
 });
 
+test('trait memoization preserves entries and clear boundaries across suspended producers', function (string $overlap, string $expected): void {
+    $memo = new class {
+        use MemoizeTrait;
+
+        public function read(string $key, callable $producer): mixed
+        {
+            return $this->memoize($key, $producer);
+        }
+
+        public function clear(?string $key = null): void
+        {
+            $this->memoizeClear($key);
+        }
+    };
+    $new = static fn(): string => 'new';
+    $pending = new Fiber(fn(): mixed => $memo->read('value', static function (): string {
+        Fiber::suspend();
+
+        return 'old';
+    }));
+    $pending->start();
+
+    match ($overlap) {
+        'publish' => $memo->read('value', $new),
+        'key' => $memo->clear('value'),
+        'all' => $memo->clear(),
+        'unrelated' => $memo->clear('other'),
+        'failure' => expect(fn(): mixed => $memo->read('value', static fn(): never => throw new \RuntimeException('producer failed')))
+            ->toThrow(\RuntimeException::class),
+        default => throw new \RuntimeException('Unexpected interleaving.'),
+    };
+
+    $pending->resume();
+    expect($pending->getReturn())->toBe('old')
+        ->and($memo->read('value', $new))->toBe($expected);
+})->with([
+    'first result already published' => ['publish', 'new'],
+    'key cleared' => ['key', 'new'],
+    'all keys cleared' => ['all', 'new'],
+    'different key cleared' => ['unrelated', 'old'],
+    'peer producer failed' => ['failure', 'old'],
+]);
+
 test('expiring memoization respects overlapping publication and flush', function (?int $maxRetainedBytes): void {
     $memo = Memoizer::isolated(ttlSeconds: 30.0, maxRetainedBytes: $maxRetainedBytes);
     $owner = new stdClass();
