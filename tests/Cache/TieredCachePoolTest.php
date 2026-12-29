@@ -149,6 +149,19 @@ test('request memo teardown retires a suspended promotion after an exception', f
         ->and($escaped->get('entry'))->toBe('next');
 });
 
+test('authority-only construction initializes only the final tier', function (): void {
+    $tiers = [
+        ['driver' => 'unavailable-upper'],
+        ['driver' => 'memory', 'namespace' => 'authority-only-init'],
+    ];
+    $cache = Cache::tiered($tiers, authoritativeOnly: true);
+
+    expect($cache->set('entry', 'authority'))->toBeTrue()
+        ->and($cache->get('entry'))->toBe('authority')
+        ->and($cache->atomic())->toBeInstanceOf(\Infocyph\CacheLayer\Cache\AtomicCacheInterface::class)
+        ->and(fn(): Cache => Cache::tiered($tiers))->toThrow(CacheInvalidArgumentException::class);
+});
+
 test('authority-only peers ignore independent upper entries across mutation and recovery', function (): void {
     $upper = new ArrayCacheAdapter('tier-peer-upper');
     $otherUpper = new ArrayCacheAdapter('tier-peer-other-upper');

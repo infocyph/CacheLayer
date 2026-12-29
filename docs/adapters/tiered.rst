@@ -41,8 +41,9 @@ upward. Write-through behavior still follows ``writeToL1``.
 
 Atomic operations are available when there is one atomic-capable pool, or
 when constructing the tiered facade with ``authoritativeOnly: true``.
-The latter bypasses upper tiers for reads and mutations; configure every
-consumer of the coordination namespace consistently. Ordinary multi-tier
+The latter initializes only the final descriptor and uses that pool for
+reads and mutations. Configure every consumer of the coordination namespace
+consistently. Ordinary multi-tier
 read-through mode intentionally does not advertise atomic capability because
 independent workers could return stale upper-tier values.
 

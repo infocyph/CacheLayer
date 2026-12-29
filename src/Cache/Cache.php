@@ -373,10 +373,11 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         bool $promoteOnRead = true,
     ): self {
         $metrics = new InMemoryCacheMetricsCollector();
+        $activeTiers = $authoritativeOnly ? array_slice($tiers, -1, 1, true) : $tiers;
 
         return new self(
             new Adapter\TieredCacheAdapter(
-                TieredPoolFactory::fromArray($tiers),
+                TieredPoolFactory::fromArray($activeTiers),
                 $writeToL1,
                 $metrics,
                 $authoritativeOnly,

@@ -436,8 +436,8 @@ Tiering
 
 A batch is read once per tier for only the keys still missing, and lower-tier
 hits are promoted upward in a batch. Writes and deletes are one batch per tier.
-With ``authoritativeOnly: true``, reads and mutations bypass upper tiers and
-use the final pool exclusively.
+With ``authoritativeOnly: true``, the factory initializes only the final
+pool. Reads and mutations use that pool exclusively.
 
 Request-scoped read memoization
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
