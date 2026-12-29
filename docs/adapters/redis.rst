@@ -44,6 +44,18 @@ within the failed chunk can remain visible. The option bounds commands per
 pipeline. Permanent writes still use ``MSET``, and values are encoded before
 the first write.
 
+Native script cache
+-------------------
+
+Set ``CacheOptions(redisScriptCache: true)`` for a native ``Redis`` client on
+standalone Redis or Valkey. The adapter obtains script identifiers with
+``SCRIPT LOAD`` and uses ``EVALSHA`` for execution. A confirmed ``NOSCRIPT``
+response reloads and executes the script with ``EVAL``. Enable these commands
+in the account's Redis ACL. An ambiguous
+transport error or script failure retains the normal backend failure behavior.
+See the `Redis EVALSHA command reference
+<https://redis.io/docs/latest/commands/evalsha/>`_.
+
 DSN notes:
 
 * host/port parsed from DSN

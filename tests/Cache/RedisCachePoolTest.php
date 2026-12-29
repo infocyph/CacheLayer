@@ -682,6 +682,44 @@ test('Redis counter deletion preserves missing-key success', function () use (&$
         ->and($counters->delete('counter'))->toBeTrue();
 });
 
+test('cached Redis scripts load on confirmed absence and avoid replaying a successful nil result', function () use (&$redisFixtureRedisClient): void {
+    $key = 'script-cache:' . bin2hex(random_bytes(8));
+    $script = "-- {$key}\nreturn redis.call('INCR', KEYS[1])";
+
+    expect(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $script, [$key], 1, true))->toBe(1)
+        ->and($redisFixtureRedisClient->script('FLUSH'))->toBeTrue()
+        ->and(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $script, [$key], 1, true))->toBe(2)
+        ->and($redisFixtureRedisClient->getLastError())->toBeNull()
+        ->and(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $script, [$key], 1, true))->toBe(3);
+
+    $nil = "redis.call('INCR', KEYS[1]); return false";
+    $redisFixtureRedisClient->script('LOAD', $nil);
+    $redisFixtureRedisClient->evalSha(str_repeat('0', 40), [], 0);
+
+    expect(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $nil, [$key], 1, true))->toBeFalse()
+        ->and($redisFixtureRedisClient->get($key))->toBe('4');
+
+    $failure = "redis.call('INCR', KEYS[1]); return redis.error_reply('ERR fixture failure')";
+    $redisFixtureRedisClient->script('LOAD', $failure);
+    expect(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $failure, [$key], 1, true))->toBeFalse()
+        ->and($redisFixtureRedisClient->get($key))->toBe('5');
+});
+
+test('standalone Redis can use native script caching for signed atomic operations', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('cached-scripts', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        failOpen: false,
+        redisScriptCache: true,
+    ));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Redis atomic capability.');
+
+    expect($atomic->setIfAbsent('entry', 'old'))->toBeTrue()
+        ->and($atomic->compareAndSet('entry', 'old', null, 30))->toBeTrue()
+        ->and($cache->getMultiple(['absent', 'entry'], 'missing'))->toBe(['absent' => 'missing', 'entry' => null])
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBeNull()
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBe('missing');
+});
+
 test('strict signed Redis state distinguishes rejected records from absence without consuming them', function () use (&$redisFixtureRedisClient): void {
     $plain = Cache::redis('secure-state', client: $redisFixtureRedisClient);
     $strict = Cache::redis('secure-state', client: $redisFixtureRedisClient, options: new CacheOptions(

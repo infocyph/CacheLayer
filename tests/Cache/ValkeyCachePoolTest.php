@@ -61,6 +61,16 @@ test('valkey adapter stores and retrieves values', function () use (&$valkeyFixt
         ->and($valkeyFixtureCache->get('foo'))->toBe('bar');
 });
 
+test('Valkey can use native script caching for atomic operations', function () use (&$valkeyFixtureValkeyClient): void {
+    $cache = Cache::valkey('valkey-tests', client: $valkeyFixtureValkeyClient, options: new CacheOptions(redisScriptCache: true));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Valkey atomic capability.');
+
+    expect($atomic->setIfAbsent('entry', 'old'))->toBeTrue()
+        ->and($atomic->compareAndSet('entry', 'old', 'new'))->toBeTrue()
+        ->and($atomic->getAndDelete('entry'))->toBe('new')
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBe('missing');
+});
+
 test('Valkey inherits bounded expiring write pipelines', function () use (&$valkeyFixtureValkeyClient): void {
     $cache = Cache::valkey('valkey-tests', client: $valkeyFixtureValkeyClient, options: new CacheOptions(redisPipelineChunkSize: 2));
     $entries = ['one' => 1, 'two' => null, 'three' => false, 'four' => 4, 'five' => 5];

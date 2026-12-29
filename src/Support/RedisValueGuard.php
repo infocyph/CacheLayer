@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Support;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
+
 /** @internal */
 final class RedisValueGuard
 {
@@ -41,6 +43,9 @@ end
 return current
 LUA;
 
+    /** @var array<string, string> */
+    private static array $scriptHashes = [];
+
     /** @throws \RuntimeException */
     public static function conditionalDeletionResult(mixed $result): ?bool
     {
@@ -57,9 +62,44 @@ LUA;
         return $result === 1;
     }
 
-    public static function deleteIfUnchanged(\Redis $client, string $key, string $observed): bool
+    /** @throws \RuntimeException */
+    public static function deleteIfUnchanged(\Redis $client, string $key, string $observed, bool $cached = false): bool
     {
-        return $client->eval(self::DELETE_IF_UNCHANGED_SCRIPT, [$key, $observed], 1) === 1;
+        return self::evaluateScript($client, self::DELETE_IF_UNCHANGED_SCRIPT, [$key, $observed], 1, $cached) === 1;
+    }
+
+    /**
+     * @param list<string> $arguments
+     * @throws \RuntimeException
+     */
+    public static function evaluateScript(\Redis $client, string $script, array $arguments, int $numKeys, bool $cached): mixed
+    {
+        if (!$cached || $client::class !== \Redis::class) {
+            return $client->eval($script, $arguments, $numKeys);
+        }
+
+        $hash = self::scriptHash($client, $script);
+        $client->clearLastError();
+
+        try {
+            $result = self::cachedScriptResult($client->evalSha($hash, $arguments, $numKeys));
+        } catch (\RedisException $failure) {
+            if (!str_starts_with($failure->getMessage(), 'NOSCRIPT ')) {
+                throw $failure;
+            }
+
+            $client->clearLastError();
+
+            return $client->eval($script, $arguments, $numKeys);
+        }
+
+        if ($result === false && str_starts_with($client->getLastError() ?? '', 'NOSCRIPT ')) {
+            $client->clearLastError();
+
+            return $client->eval($script, $arguments, $numKeys);
+        }
+
+        return $result;
     }
 
     /** @throws \RuntimeException */
@@ -74,19 +114,21 @@ LUA;
         return $value;
     }
 
+    /** @throws \RuntimeException */
     public static function replaceIfUnchanged(
         \Redis $client,
         string $key,
         string $observed,
         string $replacement,
+        bool $cached = false,
     ): string|false {
-        $result = $client->eval(
+        return AdapterValueNormalizer::nullableString(self::evaluateScript(
+            $client,
             self::REPLACE_IF_UNCHANGED_SCRIPT,
             [$key, $observed, $replacement],
             1,
-        );
-
-        return is_string($result) ? $result : false;
+            $cached,
+        )) ?? false;
     }
 
     /**
@@ -105,5 +147,36 @@ LUA;
         }
 
         return false;
+    }
+
+    /**
+     * @return array<mixed>|int|string|false|null
+     * @throws \RuntimeException
+     */
+    private static function cachedScriptResult(mixed $result): array|int|string|false|null
+    {
+        if (is_array($result) || is_int($result) || is_string($result) || $result === false || $result === null) {
+            return $result;
+        }
+
+        throw new \RuntimeException('Redis cached script returned an unexpected result.');
+    }
+
+    /** @throws \RuntimeException */
+    private static function scriptHash(\Redis $client, string $script): string
+    {
+        if (isset(self::$scriptHashes[$script])) {
+            return self::$scriptHashes[$script];
+        }
+
+        $hash = AdapterValueNormalizer::nullableString($client->script('LOAD', $script));
+        if ($hash === null || preg_match('/^[a-f0-9]{40}$/D', $hash) !== 1) {
+            throw new \RuntimeException('Redis did not return a valid script identifier.');
+        }
+        if (count(self::$scriptHashes) < 16 && strlen($script) <= 4_096) {
+            self::$scriptHashes[$script] = $hash;
+        }
+
+        return $hash;
     }
 }

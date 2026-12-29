@@ -124,13 +124,12 @@ LUA;
         }
 
         $blob = $this->encodeItem($replacement, $expiration['expiresAt']);
-        $result = $this->redis->eval(
+
+        return RedisValueGuard::conditionalResult($this->evaluateScript(
             self::COMPARE_AND_SET_SCRIPT,
             [$mapped, $existing, $blob, (string) ($ttl ?? 0)],
             1,
-        );
-
-        return RedisValueGuard::conditionalResult($result);
+        ));
     }
 
     /**
@@ -146,7 +145,7 @@ LUA;
             return $this->consumeRequiredRecord($key);
         }
 
-        $raw = $this->redis->eval(self::GET_AND_DELETE_SCRIPT, [$this->map($key)], 1);
+        $raw = $this->evaluateScript(self::GET_AND_DELETE_SCRIPT, [$this->map($key)], 1);
         if ($raw === 0) {
             return $this->genericMiss($key);
         }
@@ -200,13 +199,11 @@ LUA;
             return false;
         }
 
-        $result = $this->redis->eval(
+        return RedisValueGuard::conditionalResult($this->evaluateScript(
             self::REPLACE_STALE_SCRIPT,
             [$key, $existing, $blob, (string) ($ttl ?? 0)],
             1,
-        );
-
-        return RedisValueGuard::conditionalResult($result);
+        ));
     }
 
     #[\Override]
@@ -273,7 +270,7 @@ LUA;
             if ($record !== null) {
                 return $this->genericItemFromRecord($key, $record);
             }
-            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $raw);
+            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $raw, $this->options()->redisScriptCache);
         }
 
         return $this->genericMiss($key);
@@ -335,7 +332,7 @@ LUA;
         $prefixed = array_map($this->map(...), $keys);
         $rawVals = AdapterValueNormalizer::requireBatch(
             $this->requiresValidRecords
-                ? $this->redis->eval(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $prefixed, count($prefixed))
+                ? $this->evaluateScript(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $prefixed, count($prefixed))
                 : $this->redis->mget($prefixed),
             count($keys),
         );
@@ -361,7 +358,7 @@ LUA;
         }
 
         foreach ($stale as [$mapped, $observed]) {
-            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $observed);
+            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $observed, $this->options()->redisScriptCache);
         }
 
         return $items;
@@ -492,7 +489,7 @@ LUA;
         }
 
         $tagKeys = array_map(fn(int|string $tag): string => $this->mapTag((string) $tag), array_keys($record->tags));
-        $deleted = RedisValueGuard::conditionalDeletionResult($this->redis->eval(
+        $deleted = RedisValueGuard::conditionalDeletionResult($this->evaluateScript(
             RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
             [$mapped, ...$tagKeys, $raw, ...array_values($record->tags)],
             1 + count($tagKeys),
@@ -508,6 +505,17 @@ LUA;
     }
 
     /**
+     * @param list<string> $arguments
+     * @throws RuntimeException
+     */
+    private function evaluateScript(string $script, array $arguments, int $numKeys): mixed
+    {
+        return $this->options()->redisScriptCache
+            ? RedisValueGuard::evaluateScript($this->redis, $script, $arguments, $numKeys, true)
+            : $this->redis->eval($script, $arguments, $numKeys);
+    }
+
+    /**
      * @throws RuntimeException
      */
     private function initializeTagGeneration(string $tag, mixed $observed): string
@@ -515,7 +523,7 @@ LUA;
         $candidate = self::newGeneration();
         $key = $this->mapTag($tag);
         $current = is_string($observed)
-            ? RedisValueGuard::replaceIfUnchanged($this->redis, $key, $observed, $candidate)
+            ? RedisValueGuard::replaceIfUnchanged($this->redis, $key, $observed, $candidate, $this->options()->redisScriptCache)
             : false;
         if ($current === false) {
             $stored = $this->redis->set($key, $candidate, ['nx']);

@@ -13,7 +13,8 @@ Cache policies
   The latter supports separate fresh and hard TTLs, negative TTLs,
   caller-selected stale fallback, and host-scheduled refresh.
 * ``CacheOptions`` can bound facade batches and deferred writes independently.
-  Standalone Redis and Valkey can also limit expiring commands per pipeline.
+  Standalone Redis and Valkey can limit expiring commands per pipeline and use
+  the native script cache. See :doc:`adapters/redis` for the ACL requirements.
 * Process-local array storage can bound retained entries, encoded bytes,
   and tag generations. Use a non-evicting store for atomic coordination.
 * :doc:`adapters/weak-map` documents optional limits for WeakMap entries and
@@ -23,6 +24,11 @@ Cache policies
   namespace can revoke the reservation by invalidating or replacing the key.
 * :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable
   identities, and opt-in retention of exceptions.
+* ``Cache::withRequestMemo()`` confines read memoization to a request or job.
+  Its callback owns a bounded first tier and shares the underlying store.
+* ``Cache::coordinationCapabilities()`` describes the effective atomic adapter
+  and lock domain. Detailed latency, tier, resolver, and retention metrics are
+  available through ``CacheOptions(detailedMetrics: true)``.
 * :doc:`counters` documents single-key operations on native Redis Cluster,
   bounded updates, conditional resets, and opt-in sliding expiration.
 
@@ -47,9 +53,9 @@ Upgrading from 4.2
   before switching writers. See :doc:`security` for configuration order.
 * Redis and Valkey DSNs now reject query options, fragments, and credentials
   without a password. Inject a configured client for TLS and socket options.
-* Strict signed Redis and Valkey caches now report invalid stored records as
-  backend failures. During migration from unsigned storage, use a new
-  namespace or clear the old records before enabling the strict signed profile.
+* Strict signed Array, file, PHP-file, PDO, Node SQLite, standalone Redis, and
+  Valkey caches report rejected stored records as backend failures. Use a new
+  namespace or clear unsigned records before enabling the strict signed profile.
 * Native MongoDB cache collections require an acknowledged write concern.
 * Existing entries keep their persisted format. The new freshness policies
   derive their deadlines from the stored expiration.
