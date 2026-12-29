@@ -43,6 +43,8 @@ Cluster and Node deployments
 * Fenced publication on a receiving node takes effect when that node applies the
   invalidation. Use SQLite-only Node mode when the reservation must share the
   durable local storage authority.
+* :doc:`node/index` documents opt-in SQLite database page, WAL checkpoint,
+  and retained journal budgets.
 
 Upgrading from 4.2
 ==================

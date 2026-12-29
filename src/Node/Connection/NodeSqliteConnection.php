@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Node\Connection;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Infocyph\CacheLayer\Node\Exception\NodeCacheConfigurationException;
 use Infocyph\CacheLayer\Node\NodeCacheConfig;
 use Infocyph\CacheLayer\Support\FilesystemTrust;
@@ -35,11 +36,31 @@ final class NodeSqliteConnection
             $connection->exec('PRAGMA synchronous = NORMAL');
             $connection->exec('PRAGMA busy_timeout = ' . $config->busyTimeoutMs);
             $connection->exec('PRAGMA temp_store = MEMORY');
+            self::applyStorageBudgets($connection, $config);
         } catch (PDOException $exception) {
             throw new NodeCacheConfigurationException('Unable to initialize the node SQLite cache.', 0, $exception);
         }
 
         return $connection;
+    }
+
+    /** @throws NodeCacheConfigurationException */
+    private static function applyStorageBudgets(PDO $connection, NodeCacheConfig $config): void
+    {
+        foreach ([
+            'max_page_count' => $config->maxDatabasePages,
+            'wal_autocheckpoint' => $config->walAutoCheckpointPages,
+            'journal_size_limit' => $config->journalSizeLimitBytes,
+        ] as $setting => $value) {
+            if ($value === null) {
+                continue;
+            }
+            $result = $connection->query("PRAGMA {$setting} = {$value}");
+            if ($result === false || AdapterValueNormalizer::pdoInteger($result->fetchColumn()) !== $value) {
+                throw new NodeCacheConfigurationException("SQLite did not apply the configured {$setting} budget.");
+            }
+            $result->closeCursor();
+        }
     }
 
     /**

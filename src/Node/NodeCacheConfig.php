@@ -25,6 +25,9 @@ final readonly class NodeCacheConfig
         public bool $apcuEnabled = true,
         public ?LockProviderInterface $lockProvider = null,
         ?CacheOptions $options = null,
+        public ?int $maxDatabasePages = null,
+        public ?int $walAutoCheckpointPages = null,
+        public ?int $journalSizeLimitBytes = null,
     ) {
         if ($sqliteFile === '' || str_contains($sqliteFile, "\0")) {
             throw new NodeCacheConfigurationException('The SQLite cache file path is invalid.');
@@ -36,6 +39,12 @@ final readonly class NodeCacheConfig
 
         if ($busyTimeoutMs < 0) {
             throw new NodeCacheConfigurationException('The SQLite busy timeout cannot be negative.');
+        }
+
+        if (($maxDatabasePages !== null && $maxDatabasePages < 1)
+            || ($walAutoCheckpointPages !== null && $walAutoCheckpointPages < 1)
+            || ($journalSizeLimitBytes !== null && $journalSizeLimitBytes < 0)) {
+            throw new NodeCacheConfigurationException('Invalid SQLite cache page or journal budget.');
         }
 
         try {

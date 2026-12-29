@@ -367,6 +367,28 @@ A simple scheduled task can perform a small bounded prune every few minutes
 and checkpoint periodically. Do not run ``VACUUM`` on the request path; plan it
 separately if disk-space reclamation is required.
 
+SQLite storage budgets
+~~~~~~~~~~~~~~~~~~~~~~
+
+A ``NodeCacheConfig`` can set native limits for connections opened by
+``NodeCache::create()`` and ``NodeCache::maintenance()``:
+
+* ``maxDatabasePages`` caps the main database. Multiply the value by the
+  database's SQLite page size to get its byte budget. Setting a cap below the
+  existing file's page count fails during initialization. Writes that would
+  exceed the cap follow the configured cache failure policy.
+* ``walAutoCheckpointPages`` sets the frame count at which SQLite requests an
+  automatic checkpoint.
+* ``journalSizeLimitBytes`` limits retained journal bytes after a WAL reset.
+  Use zero to request the minimum retained size.
+
+Apply the same limits to each writer using the database. Active writes and
+long-lived readers can grow the WAL while a checkpoint is pending, so budgets
+for the main database and the retained WAL cover different parts of disk use.
+See the `SQLite PRAGMA reference
+<https://www.sqlite.org/pragma.html>`_ and `SQLite WAL documentation
+<https://www.sqlite.org/wal.html>`_.
+
 Example cron schedule
 ~~~~~~~~~~~~~~~~~~~~~
 
