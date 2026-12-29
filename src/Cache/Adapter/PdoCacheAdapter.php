@@ -384,6 +384,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     private function fetchRows(string $kind, array $keys): array
     {
         $rows = [];
+        $maxPayloadBytes = $kind === self::KIND_DATA ? $this->options()->maxPayloadBytes : 32;
         foreach (array_chunk($keys, self::BATCH_SIZE) as $chunk) {
             $marks = implode(',', array_fill(0, count($chunk), '?'));
             $statement = $this->pdo->prepare(
@@ -391,7 +392,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
                 . "WHERE namespace = ? AND kind = ? AND cache_key IN ({$marks})",
             );
             $statement->execute([$this->namespace, $kind, ...$chunk]);
-            foreach ($this->normalizeRows($statement->fetchAll(PDO::FETCH_ASSOC)) as $key => $row) {
+            foreach ($this->normalizeRows($statement->fetchAll(PDO::FETCH_ASSOC), $maxPayloadBytes) as $key => $row) {
                 $rows[$key] = $row;
             }
         }
@@ -415,14 +416,14 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
      * @return array<string, array{payload:string, expires:int|null}>
      * @throws CacheBackendException
      */
-    private function normalizeRows(array $records): array
+    private function normalizeRows(array $records, ?int $maxPayloadBytes): array
     {
         $rows = [];
         foreach ($records as $row) {
             if (!is_array($row) || !is_string($row['cache_key'] ?? null)) {
                 continue;
             }
-            $payload = $this->readPayload($row['payload'] ?? null);
+            $payload = $this->readPayload($row['payload'] ?? null, $maxPayloadBytes);
             if ($payload === null) {
                 continue;
             }
@@ -436,9 +437,9 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     }
 
     /** @throws CacheBackendException */
-    private function readPayload(mixed $value): ?string
+    private function readPayload(mixed $value, ?int $maxPayloadBytes): ?string
     {
-        $payload = AdapterValueNormalizer::pdoPayload($value);
+        $payload = AdapterValueNormalizer::pdoPayload($value, $maxPayloadBytes);
         if ($payload === null && $this->requiresValidRecords) {
             throw new CacheBackendException('The database returned an invalid cache payload.');
         }

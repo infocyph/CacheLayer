@@ -115,13 +115,31 @@ final class AdapterValueNormalizer
         return is_int($value) || (is_string($value) && ctype_digit($value)) ? (int) $value : null;
     }
 
-    public static function pdoPayload(mixed $value): ?string
+    public static function pdoPayload(mixed $value, ?int $maxPayloadBytes = null): ?string
     {
-        if (is_resource($value)) {
-            $value = stream_get_contents($value);
+        if (!is_resource($value)) {
+            return is_string($value) ? $value : null;
+        }
+        if ($maxPayloadBytes === null || $maxPayloadBytes === PHP_INT_MAX) {
+            $payload = stream_get_contents($value);
+
+            return $payload === false ? null : $payload;
         }
 
-        return is_string($value) ? $value : null;
+        $remaining = $maxPayloadBytes + 1;
+        $payload = '';
+        $chunk = null;
+        while ($remaining > 0 && $chunk !== '') {
+            // A length-limited stream_get_contents can allocate the entire requested size up front.
+            $chunk = fread($value, min(8_192, $remaining));
+            if ($chunk === false) {
+                return null;
+            }
+            $payload .= $chunk;
+            $remaining -= strlen($chunk);
+        }
+
+        return $payload;
     }
 
     public static function redisPipeline(mixed $value): ?\Redis

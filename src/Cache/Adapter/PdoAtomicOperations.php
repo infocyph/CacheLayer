@@ -133,7 +133,7 @@ trait PdoAtomicOperations
             return null;
         }
 
-        $payload = $this->readPayload($row['payload'] ?? null);
+        $payload = $this->readPayload($row['payload'] ?? null, $this->options()->maxPayloadBytes);
         if ($payload === null) {
             return null;
         }

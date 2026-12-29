@@ -118,6 +118,12 @@ transaction, the lock stays held until that transaction ends. PostgreSQL cache
 payload writes bind binary values explicitly so embedded NUL bytes and
 non-UTF-8 bytes are preserved by BYTEA storage.
 
+When a PDO driver returns a stream, cache reads and atomic operations read at
+most ``CacheOptions::maxPayloadBytes`` plus one byte to detect an oversized
+value. Streamed tag generations have a fixed bound. These limits cover reads
+from the stream. Drivers may already have buffered the result before PHP
+receives it.
+
 Atomic PDO operations (conditional insert, compare-and-set and consume) retry
 only classified transaction-abort or contention errors: MySQL/MariaDB 40001
 with native error 1213, HY000 with native error 1205, PostgreSQL 40001 and 40P01,

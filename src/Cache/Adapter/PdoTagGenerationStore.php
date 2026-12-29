@@ -86,7 +86,7 @@ final class PdoTagGenerationStore
                 if (!is_string($row['cache_key'] ?? null)) {
                     continue;
                 }
-                $payload = AdapterValueNormalizer::pdoPayload($row['payload'] ?? null);
+                $payload = AdapterValueNormalizer::pdoPayload($row['payload'] ?? null, 32);
                 if (is_string($payload)) {
                     $stored[$row['cache_key']] = $payload;
                 }
