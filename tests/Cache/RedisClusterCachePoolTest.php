@@ -35,6 +35,25 @@ test('redis cluster adapter bulk-fetches cross-slot values', function () use ($r
         ->and($redisClusterFixture->cluster->mgetCalls)->toBeGreaterThan($before);
 });
 
+test('redis cluster preserves physical keys and tag ordering within a bucket', function () use ($redisClusterFixture): void {
+    $cache = $redisClusterFixture->cache;
+    expect($cache->set('slot.7', 'plain'))->toBeTrue()
+        ->and($cache->setMultiple(['slot.12' => 'expiring', 'other' => 'peer'], 60))->toBeTrue()
+        ->and($cache->getMultiple(['slot.12', 'other', 'slot.7']))
+        ->toBe(['slot.12' => 'expiring', 'other' => 'peer', 'slot.7' => 'plain'])
+        ->and($redisClusterFixture->cluster->keys())
+        ->toContain('cluster-tests:{cluster-tests-18}:d:slot.7', 'cluster-tests:{cluster-tests-18}:d:slot.12')
+        ->and($cache->setTagged('tagged.first', 'first', ['slot.7']))->toBeTrue()
+        ->and($cache->setTagged('tagged.second', 'second', ['slot.12']))->toBeTrue()
+        ->and($cache->setTagged('tagged.both', 'both', ['slot.12', 'slot.7']))->toBeTrue()
+        ->and($cache->invalidateTags(['slot.12']))->toBeTrue()
+        ->and($cache->getMultiple(['tagged.first', 'tagged.second', 'tagged.both']))
+        ->toBe(['tagged.first' => 'first', 'tagged.second' => null, 'tagged.both' => null])
+        ->and($cache->deleteMultiple(['slot.12', 'slot.7']))->toBeTrue()
+        ->and($cache->getMultiple(['slot.12', 'other', 'slot.7']))
+        ->toBe(['slot.12' => null, 'other' => 'peer', 'slot.7' => null]);
+});
+
 test('redis cluster adapter honors ttl', function () use ($redisClusterFixture): void {
     $redisClusterFixture->cache->set('ttl', 'v', 1);
     usleep(2_000_000);

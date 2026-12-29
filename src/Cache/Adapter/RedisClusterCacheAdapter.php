@@ -76,11 +76,10 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function deleteItems(array $keys): bool
     {
         $this->discardDeferredKeys($keys);
-        $keys = array_values($keys);
 
         return array_all(
-            $this->groupByBucket($keys),
-            fn(array $group): bool => $this->call('del', array_map($this->mapData(...), $group)) !== false,
+            $this->groupByBucket(array_values($keys)),
+            fn(array $group, int $bucket): bool => $this->call('del', $this->bucketKeys($bucket, ':d:', $group)) !== false,
         );
     }
 
@@ -97,7 +96,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function getItem(string $key): CacheItem
     {
         $bucket = $this->bucket($key);
-        $values = $this->readBatch([$this->generationKey($bucket), $this->mapData($key)]);
+        $values = $this->readBatch([$this->generationKey($bucket), $this->prefix($bucket) . ':d:' . $key]);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $blob = $values[1] ?? null;
         $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
@@ -117,11 +116,12 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function getTagGenerations(array $tags): array
     {
         $generations = [];
-        foreach ($this->groupByBucket($tags) as $group) {
-            $values = $this->readBatch(array_map($this->mapTag(...), $group));
+        foreach ($this->groupByBucket($tags) as $bucket => $group) {
+            $physical = $this->bucketKeys($bucket, ':m:tag:', $group);
+            $values = $this->readBatch($physical);
             foreach ($group as $index => $tag) {
                 $generations[$tag] = $this->initializeGeneration(
-                    $this->mapTag($tag),
+                    $physical[$index],
                     $values[$index] ?? null,
                     'Unable to initialize Redis Cluster tag generation.',
                 );
@@ -167,10 +167,11 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        foreach ($this->groupByBucket($tags) as $group) {
+        foreach ($this->groupByBucket($tags) as $bucket => $group) {
+            $prefix = $this->prefix($bucket) . ':m:tag:';
             $generations = [];
             foreach ($group as $tag) {
-                $generations[$this->mapTag($tag)] = self::newGeneration();
+                $generations[$prefix . $tag] = self::newGeneration();
             }
             if (!$this->call('mset', $generations)) {
                 return false;
@@ -195,13 +196,15 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
             return $this->deleteItem($item->getKey());
         }
-        $bucket = $this->bucket($item->getKey());
+        $key = $item->getKey();
+        $bucket = $this->bucket($key);
+        $physical = $this->prefix($bucket) . ':d:' . $key;
         $generation = $this->namespaceGeneration($bucket);
         $blob = $this->encodeItem($item, $expiration['expiresAt'], $generation);
 
         return (bool) ($expiration['ttl'] === null
-            ? $this->call('set', $this->mapData($item->getKey()), $blob)
-            : $this->call('setex', $this->mapData($item->getKey()), max(1, $expiration['ttl']), $blob));
+            ? $this->call('set', $physical, $blob)
+            : $this->call('setex', $physical, max(1, $expiration['ttl']), $blob));
     }
 
     /**
@@ -228,6 +231,21 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         return hexdec(substr(hash('xxh3', $key), 0, 8)) % self::BUCKET_COUNT;
     }
 
+    /**
+     * @param list<string> $keys
+     * @return list<string>
+     */
+    private function bucketKeys(int $bucket, string $type, array $keys): array
+    {
+        $prefix = $this->prefix($bucket) . $type;
+        $physical = [];
+        foreach ($keys as $key) {
+            $physical[] = $prefix . $key;
+        }
+
+        return $physical;
+    }
+
     private function call(string $method, mixed ...$arguments): mixed
     {
         return $this->cluster->{$method}(...$arguments);
@@ -251,7 +269,11 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function fetchBucket(int $bucket, array $keys): array
     {
-        $physical = [$this->generationKey($bucket), ...array_map($this->mapData(...), $keys)];
+        $prefix = $this->prefix($bucket);
+        $physical = [$prefix . ':m:generation'];
+        foreach ($keys as $key) {
+            $physical[] = $prefix . ':d:' . $key;
+        }
         $values = $this->readBatch($physical);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $items = [];
@@ -328,11 +350,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         return $this->prefix($this->bucket($key)) . ':d:' . $key;
     }
 
-    private function mapTag(string $tag): string
-    {
-        return $this->prefix($this->bucket($tag)) . ':m:tag:' . $tag;
-    }
-
     /**
      * @throws RuntimeException
      */
@@ -391,23 +408,25 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function saveBucket(int $bucket, array $items): bool
     {
+        $prefix = $this->prefix($bucket) . ':d:';
         $generation = $this->namespaceGeneration($bucket);
         $plain = [];
         $expiring = [];
         foreach ($items as $item) {
+            $physical = $prefix . $item->getKey();
             $expiration = CachePayloadCodec::expirationFromItem($item);
             if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
-                $this->call('del', $this->mapData($item->getKey()));
+                $this->call('del', $physical);
 
                 continue;
             }
             $blob = $this->encodeItem($item, $expiration['expiresAt'], $generation);
             if ($expiration['ttl'] === null) {
-                $plain[$this->mapData($item->getKey())] = $blob;
+                $plain[$physical] = $blob;
 
                 continue;
             }
-            $expiring[] = [$this->mapData($item->getKey()), $expiration['ttl'], $blob];
+            $expiring[] = [$physical, $expiration['ttl'], $blob];
         }
 
         if ($plain !== [] && !$this->call('mset', $plain)) {
