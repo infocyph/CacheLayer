@@ -13,11 +13,14 @@ final class BoundedValueTraversal
 
     private const int MAX_NODES = 65_536;
 
-    /** @throws InvalidArgumentException */
-    public static function assertSafe(mixed $value): void
+    /**
+     * @param (callable(mixed): void)|null $validateLeaf
+     * @throws InvalidArgumentException
+     */
+    public static function assertSafe(mixed $value, ?callable $validateLeaf = null): void
     {
         $nodes = 0;
-        self::visit($value, 0, [], $nodes);
+        self::visit($value, 0, [], $nodes, $validateLeaf);
     }
 
     /**
@@ -63,6 +66,7 @@ final class BoundedValueTraversal
 
     /**
      * @param array<string,true> $references
+     * @param (callable(mixed): void)|null $validateLeaf
      * @throws InvalidArgumentException
      */
     private static function visit(
@@ -70,20 +74,25 @@ final class BoundedValueTraversal
         int $depth,
         array $references,
         int &$nodes,
+        ?callable $validateLeaf,
     ): void {
         self::assertNodeBudget(++$nodes);
         if (!is_array($value)) {
+            if ($validateLeaf !== null) {
+                $validateLeaf($value);
+            }
+
             return;
         }
 
         self::assertDepth($depth, $value);
         foreach ($value as $key => $item) {
-            self::assertNodeBudget($nodes + 1);
             self::visit(
                 $item,
                 $depth + 1,
                 self::childReferences($value, $key, $references),
                 $nodes,
+                $validateLeaf,
             );
         }
     }

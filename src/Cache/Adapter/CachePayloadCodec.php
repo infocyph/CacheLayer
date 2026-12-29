@@ -83,7 +83,7 @@ final readonly class CachePayloadCodec
             $decoded = $this->unserializeNative($serialized);
             if (is_array($decoded)) {
                 if (array_key_exists('value', $decoded)) {
-                    BoundedValueTraversal::assertSafe($decoded['value']);
+                    $this->validateValueGraph($decoded['value'], ($decoded['encoding'] ?? null) === 'native');
                 }
                 if (array_key_exists('tags', $decoded)) {
                     BoundedValueTraversal::assertSafe($decoded['tags']);
@@ -161,12 +161,6 @@ final readonly class CachePayloadCodec
         if (is_object($value) && !$this->options->allowObjects) {
             throw new InvalidArgumentException('Object cache values are disabled by security policy.');
         }
-        if (!is_array($value)) {
-            return;
-        }
-        foreach ($value as $item) {
-            $this->assertNativeValueSupported($item);
-        }
     }
 
     /**
@@ -195,24 +189,6 @@ final readonly class CachePayloadCodec
         return self::BOUND_SIGNED_PREFIX . $signature . ':' . $payload;
     }
 
-    private function containsUnsupportedDecodedValue(mixed $value): bool
-    {
-        if ($value instanceof Closure || is_resource($value)) {
-            return true;
-        }
-        if (is_object($value)) {
-            return !$this->options->allowObjects;
-        }
-        if (!is_array($value)) {
-            return false;
-        }
-
-        return array_any(
-            $value,
-            fn(mixed $item): bool => $this->containsUnsupportedDecodedValue($item),
-        );
-    }
-
     /**
      * @param array<mixed> $record
      * @return array{valid:bool, value:mixed}
@@ -232,7 +208,7 @@ final readonly class CachePayloadCodec
                 return ['valid' => false, 'value' => null];
             }
         }
-        if ($encoding !== 'native' || $this->containsUnsupportedDecodedValue($value)) {
+        if ($encoding !== 'native') {
             return ['valid' => false, 'value' => null];
         }
 
@@ -253,8 +229,7 @@ final readonly class CachePayloadCodec
             return ['closure', ClosureSerializer::serialize($value)];
         }
 
-        BoundedValueTraversal::assertSafe($value);
-        $this->assertNativeValueSupported($value);
+        $this->validateValueGraph($value, true);
 
         return ['native', $value];
     }
@@ -353,6 +328,16 @@ final readonly class CachePayloadCodec
     private function unsignedPayload(string $blob): ?string
     {
         return str_starts_with($blob, self::BOUND_SIGNED_PREFIX) ? null : $blob;
+    }
+
+    /** @throws InvalidArgumentException */
+    private function validateValueGraph(mixed $value, bool $native): void
+    {
+        if (is_array($value)) {
+            BoundedValueTraversal::assertSafe($value, $native ? $this->assertNativeValueSupported(...) : null);
+        } elseif ($native) {
+            $this->assertNativeValueSupported($value);
+        }
     }
 
     private function verifyAndExtractSignature(

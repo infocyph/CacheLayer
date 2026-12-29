@@ -105,6 +105,18 @@ test('payload codec policies are isolated between instances', function () {
         ->and($unsigned->decode($blob)?->value)->toBe('value');
 });
 
+test('native payload validation applies object policy to nested leaves on reads and writes', function (): void {
+    $permissive = new CachePayloadCodec(new CacheOptions(allowObjects: true));
+    $strict = new CachePayloadCodec();
+    $value = ['outer' => ['object' => new stdClass()]];
+    $blob = $permissive->encode($value, null);
+
+    expect($permissive->decode($blob)?->value)->toEqual($value)
+        ->and($strict->decode($blob))->toBeNull()
+        ->and(fn(): string => $strict->encode($value, null))
+        ->toThrow(InvalidArgumentException::class, 'Object cache values are disabled');
+});
+
 test('long-running cache instances do not leak serialization policy', function () {
     $strict = Cache::memory('strict-worker', new CacheOptions(allowObjects: false));
     $permissive = Cache::memory('permissive-worker', new CacheOptions(allowObjects: true));
@@ -195,7 +207,7 @@ test('payload codec rejects unknown markers and record format versions', functio
 
 test('payload traversal rejects wide graphs before exceeding the node budget', function () {
     $codec = new CachePayloadCodec(new CacheOptions(maxPayloadBytes: 8 * 1024 * 1024));
-    $supported = array_fill(0, 65_534, 'x');
+    $supported = array_fill(0, 65_535, 'x');
     $tooWide = array_fill(0, 65_536, 'x');
 
     $blob = $codec->encode($supported, null);
@@ -219,7 +231,7 @@ test('payload traversal rejects wide graphs before exceeding the node budget', f
 test('payload traversal budgets tag metadata independently', function () {
     $codec = new CachePayloadCodec(new CacheOptions(maxPayloadBytes: 8 * 1024 * 1024));
     $generation = str_repeat('a', 32);
-    $supported = array_fill(0, 65_534, $generation);
+    $supported = array_fill(0, 65_535, $generation);
     $tooWide = array_fill(0, 65_536, $generation);
 
     $blob = $codec->encode('value', null, $supported);
