@@ -47,15 +47,16 @@ try {
         }
 
         $requested = $groups[$requests % count($groups)];
-        $memo = Memoizer::isolated();
-        $seen = [];
-        foreach ($cache->getMultiple($requested) as $key => $value) {
-            if ($value !== $expected || $memo->get($double, [$expected['count']]) !== 6) {
-                throw new RuntimeException('A bulk lookup returned an invalid result.');
-            }
-            $seen[] = $key;
+        if (iterator_to_array($cache->getMultiple($requested)) !== array_fill_keys($requested, $expected)) {
+            throw new RuntimeException('A bulk lookup returned an invalid result.');
         }
-        if ($seen !== $requested || $cache->get('report-group') !== 'group'
+        $memo = Memoizer::isolated();
+        foreach ($requested as $key) {
+            if ($memo->get($double, [$values[$key]['count']]) !== 6) {
+                throw new RuntimeException('The request memoizer returned an invalid result.');
+            }
+        }
+        if ($cache->get('report-group') !== 'group'
             || $cache->remember('cached-source', $resolver, ttl: 600) !== 'source') {
             throw new RuntimeException('The request failed a cache read check.');
         }

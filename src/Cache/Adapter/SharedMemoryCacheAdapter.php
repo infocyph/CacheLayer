@@ -569,15 +569,15 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
 
         try {
             $saved = shm_put_var($this->segment, self::VAR_ID, $store);
-
-            return $saved;
         } finally {
-            // System V removes the old value before checking whether its replacement fits.
+            // shm_put_var can remove the old value before rejecting a larger one.
             if (!$saved && $previous !== null && !shm_has_var($this->segment, self::VAR_ID)
                 && !shm_put_var($this->segment, self::VAR_ID, $previous)) {
                 throw new RuntimeException('Unable to restore the previous shared-memory cache.');
             }
         }
+
+        return $saved;
     }
 
     /**
