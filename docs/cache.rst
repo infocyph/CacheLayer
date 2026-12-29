@@ -76,8 +76,13 @@ Set ``CacheOptions(maxDeferredEntries: 1000)`` to cap each built-in adapter's
 deferred queue by distinct pending keys. When the queue is full,
 ``saveDeferred()`` returns ``false`` for a new key. An existing pending key
 can still be replaced. A successful commit frees the entries it flushed.
-The default ``null`` keeps the existing unlimited queue. This option counts
-entries only. Set payload and application memory limits independently.
+Set ``CacheOptions(maxDeferredBytes: 1_048_576)`` to also cap queued encoded
+payloads. The adapter encodes a detached snapshot during ``saveDeferred()``
+and rejects admission if the new total exceeds the budget. Replacing a
+pending value releases the previous value's charge. Deferred reads and commit
+decode snapshots with the configured cache codec. The budget covers the
+encoded payloads held in the queue. Entries, metadata, and temporary codec
+memory have separate costs.
 
 ``get()`` defaults
 ------------------

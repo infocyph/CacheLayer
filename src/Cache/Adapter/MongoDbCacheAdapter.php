@@ -159,7 +159,7 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     public function clear(): bool
     {
         $this->collection->deleteMany(['ns' => $this->ns]);
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -191,6 +191,10 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return true;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -238,6 +242,10 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return $actual;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {

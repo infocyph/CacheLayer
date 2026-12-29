@@ -12,7 +12,8 @@ Cache policies
 * :doc:`cache` describes ``rememberMultiple()`` and ``rememberFresh()``.
   The latter supports separate fresh and hard TTLs, negative TTLs,
   caller-selected stale fallback, and host-scheduled refresh.
-* ``CacheOptions`` can bound facade batches and deferred writes independently.
+* ``CacheOptions`` can bound facade batches, deferred entry counts, and queued
+  encoded bytes independently.
   Standalone Redis and Valkey can limit expiring commands per pipeline and use
   the native script cache. See :doc:`adapters/redis` for the ACL requirements.
 * Process-local array storage can bound retained entries, encoded bytes,

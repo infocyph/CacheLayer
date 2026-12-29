@@ -89,6 +89,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
 
     /**
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     #[\Override]
     public function atomicGetAndDelete(string $key): CacheItemInterface
@@ -156,7 +157,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         $this->weakExpires = [];
         $this->weakTags = [];
         $this->operationsSinceSweep = 0;
-        $this->deferred = [];
+        $this->clearDeferred();
         $this->resetLocalMetadata();
 
         return true;
@@ -189,6 +190,10 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return true;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -227,6 +232,10 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         );
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {
@@ -369,7 +378,10 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return count($this->weakRefs) + count($this->scalarStore) < $this->maxEntries;
     }
 
-    /** @throws \Psr\Cache\InvalidArgumentException */
+    /**
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
     private function atomicItem(string $key): CacheItem
     {
         $item = $this->getItem($key);

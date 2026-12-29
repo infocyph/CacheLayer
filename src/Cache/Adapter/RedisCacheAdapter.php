@@ -218,7 +218,7 @@ LUA;
                 }
             } while ($cursor !== 0 && $cursor !== null);
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }

@@ -192,7 +192,7 @@ trait ScyllaAtomicOperations
                 $this->atomicApplied("DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey = ? IF EXISTS", [$this->ns, $bucket, $key]);
             }
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }

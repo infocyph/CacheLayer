@@ -72,7 +72,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         try {
             $statement = $this->connection->prepare('DELETE FROM ' . self::TABLE . ' WHERE namespace = :namespace');
             $ok = $statement->execute([':namespace' => $this->namespace]);
-            $this->deferred = [];
+            $this->clearDeferred();
 
             return $ok;
         } catch (PDOException $exception) {

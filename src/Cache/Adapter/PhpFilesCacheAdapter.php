@@ -39,7 +39,7 @@ final class PhpFilesCacheAdapter extends AbstractCacheAdapter implements AtomicC
     {
         $ok = $this->clearDirectoryFiles($this->dataDirectory, '.php', $this->invalidateOpcache(...));
         $ok = $this->clearDirectoryFiles($this->metadataDirectory, '.generation') && $ok;
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $ok;
     }

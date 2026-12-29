@@ -34,6 +34,7 @@ final readonly class CacheOptions
         public ?int $maxBatchKeys = null,
         public bool $detailedMetrics = false,
         public bool $redisScriptCache = false,
+        public ?int $maxDeferredBytes = null,
     ) {
         if ($integrityKey === '') {
             throw new CacheInvalidArgumentException('The payload integrity key must be null or non-empty.');
@@ -44,6 +45,7 @@ final readonly class CacheOptions
             throw new CacheInvalidArgumentException('The compression level must be between 1 and 9.');
         }
         self::requirePositive($maxDeferredEntries, 'maximum number of deferred entries');
+        self::requirePositive($maxDeferredBytes, 'maximum encoded deferred bytes');
         self::requirePositive($redisPipelineChunkSize, 'Redis pipeline chunk size');
         self::requirePositive($maxBatchKeys, 'maximum number of keys in a batch');
         $this->previousIntegrityKeys = self::validatePreviousIntegrityKeys($integrityKey, $previousIntegrityKeys);

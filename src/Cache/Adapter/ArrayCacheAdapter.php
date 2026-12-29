@@ -170,7 +170,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $this->store = [];
         $this->storedBytes = 0;
         $this->metadata = [];
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -299,7 +299,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $blob = $this->encodeItem($item, $expiresAt);
         if ($this->ownsFencedReservation($mapped, $reservation)
             && !CachePayloadCodec::isExpired($expiresAt)
-            && $this->deferredRead($item->getKey())?->isHit() !== true
+            && !$this->hasLiveDeferred($item->getKey())
             && $this->tagsAreCurrent($reservation['tags'])) {
             $this->store[$mapped] = $blob;
         }

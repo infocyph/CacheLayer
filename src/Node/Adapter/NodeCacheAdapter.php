@@ -69,7 +69,7 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         $l1 = $this->l1 === null || !$this->l1Readable
             || $this->attempt(fn(): bool => $this->l1->clear(), false, 'l1_failure');
         $this->checkL1Update($l1, $version);
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $l2 && $l1;
     }

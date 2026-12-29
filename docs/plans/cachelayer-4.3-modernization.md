@@ -72,7 +72,7 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 | P03 | CPU, memory, serialization and network optimization (OPT01–25); A/A and A/B equivalence | Pending |
 | P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Fenced publication is implemented for a shared array adapter instance and SQLite-only Node peers. Non-SQLite distributed stores remain open. |
 | P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | All ten policies implemented and documented. Release-wide qualification remains tracked in P14–P16. |
-| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred counts, optional Array and WeakMap entry and byte limits, and Node SQLite page and WAL settings are implemented. Deferred byte budgets and filesystem capacity controls remain open. |
+| P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred counts and encoded-byte budgets, optional Array and WeakMap limits, and Node SQLite page and WAL settings are implemented. Filesystem capacity controls remain open. |
 | P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Same-instance promotions are fenced, authority-only peer behavior is verified, and upper TTL and promotion policies are configurable. Bounded request memos reuse the tiered facade. Cross-instance coherence and failover remain open. |
 | P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Facade batch limits and Redis/Valkey expiring pipeline limits implemented. Other native bound and topology audits remain open. |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | SQLite-only local resolver fencing, replay ordering, optional lag bypass, bounded coalescing, and Redis retention recovery verified. APCu coherence and sustained PDO recovery remain open. |
@@ -108,7 +108,7 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | OPT16 | Optimize WeakMap pruning | Incremental reference cleanup verified and measured under MEM07. |
 | OPT17 | Reduce filesystem metadata calls | Pending |
 | OPT18 | Optimize compression crossover thresholds | Writes compare the complete plain and compressed record sizes. Backend-specific CPU and network crossover measurements remain open. |
-| OPT19 | Bound deferred-write retention | Pending |
+| OPT19 | Bound deferred-write retention | Optional key counts and detached encoded-byte budgets bound the held deferred values. |
 | OPT20 | Bound process-local metadata | Pending |
 | OPT21 | Minimize metrics and logging overhead | Facade collector bypass measured under OBS01. Adapter diagnostics remain open. |
 | OPT22 | Avoid unnecessary backend initialization | Pending |
@@ -166,11 +166,11 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | ID | Priority | Candidate / acceptance scope | State |
 | --- | --- | --- | --- |
 | MEM01 | P0 | Configurable local-cache entry limits | Array and WeakMap offer optional entry limits. WeakMap counts both encoded entries and weak references and refuses new entries when full. |
-| MEM02 | P0 | Configurable retained-byte budgets | Array and WeakMap account for encoded payload bytes. Deferred and memoizer byte budgets remain open. |
+| MEM02 | P0 | Configurable retained-byte budgets | Array, WeakMap, and deferred writes can account for and bound encoded bytes. Native memoizer graph byte budgets remain open. |
 | MEM03 | P0 | Bounded expired-entry cleanup | WeakMap reclaims expired or collected objects incrementally and scans expired encoded entries under admission pressure. Other local storage expiry sweeps remain open. |
 | MEM04 | P1 | Explicit FIFO/LRU eviction strategies | Write-order FIFO for bounded array caches. LRU remains open. |
 | MEM05 | P1 | Native-value process-local fast path | Pending |
-| MEM06 | P0 | Bounded deferred-write buffers | Entry count bounded when configured. Verified replacement at capacity and retry after failure. Retained bytes remain open under MEM02. |
+| MEM06 | P0 | Bounded deferred-write buffers | Optional entry and byte budgets bound queued payloads. Encoded snapshots detach mutable values and recheck admission after a suspended codec callback. |
 | MEM07 | P1 | Weak-reference pruning optimization | The WeakMap adapter periodically checks at most 16 references and validates the requested key directly. |
 | MEM08 | P0 | Tag metadata retention audit | Array tag capacity refuses additional metadata while preserving existing generations. Other adapters remain open. |
 | MEM09 | P1 | File cache disk-capacity controls | Pending |
@@ -384,7 +384,8 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P06-02 | Disposable array-cache entry and byte limits, FIFO and separate tag limits (MEM01/02/04/08) | MEM, DATA-06/07, PERF-07, COMPAT-02 | Capacity and authority tests, 100,000-write pressure run, matched default writes | Host and hosted verification passed. | `45a377c` |
 | P06-03 | Bounded WeakMap reference cleanup and preservation on failed replacement (MEM03/07, OPT16) | MEM-07, DATA-06, PERF-07, COMPAT-02 | Collected-object pressure, live object identity, invalid replacement and interleaved reads | Full host commit gate passed. | `8334be9` |
 | P06-04 | Bound WeakMap entries and encoded bytes (MEM01–03) | MEM, DATA-06, PERF-07, COMPAT-02 | Capacity rejection, replacement, collection and expiry, byte release, clear and suspended serialization | Full host gate, 39 focused tests, 186 assertions, and clean strict Sphinx passed. | `33faa32` |
-| P06-05 | Configure Node SQLite page and WAL budgets (MEM10) | DATA-02/06, MEM-01, OPS, COMPAT-02 | Native PRAGMA readback, rejecting growth at capacity, preservation of earlier entries, and rejecting a budget below the current size | 69 focused tests, 275 assertions, PHPStan, Psalm, and strict Sphinx passed. | Node SQLite budget batch |
+| P06-05 | Configure Node SQLite page and WAL budgets (MEM10) | DATA-02/06, MEM-01, OPS, COMPAT-02 | Native PRAGMA readback, rejecting growth at capacity, preservation of earlier entries, and rejecting a budget below the current size | Full host gate, 69 focused tests, 275 assertions, strict Sphinx, and extracted consumer passed. | `5a07e00` |
+| P06-06 | Bound encoded deferred writes and detach queued snapshots (MEM02/06, OPT19) | MEM-01/07, DATA-06, SEC-04, PERF, COMPAT-02 | Reject replacement without losing the prior value, reclaim bytes after delete and clear, preserve failed-commit retries, and recheck after suspended serialization | 203 focused tests, 1,075 assertions, PHPStan, and strict Sphinx passed. Seven matched default samples measured +2.85% for hits and +2.51% for queue/read/commit. A/A controls were within 0.50%. | Deferred byte budget batch |
 | P07-01 | Fence same-instance tier promotion across overlapping mutations (TIR02/03) | DATA-06, PERF, STRUCT, COMPAT-02 | Single/batch lower-tier reads, delete and tag invalidation, clear overtaking a save, reconciliation and matched reads | Full host commit gate passed. | `dff2458` |
 | P07-02 | Scope a bounded local read memo to one callback (TIR08–10) | DATA-06, MEM, OPS, COMPAT-02 | Per-callback state, shared authority, writes and tag invalidation through the scoped facade, and teardown during a suspended promotion | Full host gate, 127 focused tests, 740 assertions, strict Sphinx, and extracted consumer passed. A 12,000-scope process probe verified 108,000 scoped reads and 376 bytes of retained growth after warmup. | `35e3c6d` |
 | P08-01 | Bound facade batch admissions and expiring Redis/Valkey pipelines (ADP02/03 and OPT13) | TYPE, DATA-02/03, MEM-01, PERF, COMPAT-02 | Bounded generators, no mutation on rejection, cluster group limits, native TTL writes, partial failures, matched default paths | Full host commit gate, 125 focused tests, and strict Sphinx passed. Native sample evidence below. | `0eef57a` |

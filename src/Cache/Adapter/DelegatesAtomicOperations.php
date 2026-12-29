@@ -25,6 +25,7 @@ trait DelegatesAtomicOperations
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     public function atomicGetAndDelete(string $key): CacheItemInterface
     {

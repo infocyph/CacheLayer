@@ -105,7 +105,7 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     {
         $statement = $this->pdo->prepare("DELETE FROM {$this->table} WHERE namespace = ?");
         $cleared = $statement->execute([$this->namespace]);
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $cleared;
     }

@@ -93,7 +93,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     {
         return $this->mutate(function (): bool {
             $cleared = $this->applyToAllPools(static fn(InternalCachePoolInterface $pool): bool => $pool->clear());
-            $this->deferred = [];
+            $this->clearDeferred();
 
             return $cleared;
         }, reconcile: true);
@@ -151,7 +151,10 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         ));
     }
 
-    /** @throws \Psr\Cache\InvalidArgumentException */
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Psr\Cache\InvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -190,7 +193,10 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         return $this->pools[count($this->pools) - 1]->getTagGenerations($tags);
     }
 
-    /** @throws \Psr\Cache\InvalidArgumentException */
+    /**
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {

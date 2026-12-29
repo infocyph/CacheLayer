@@ -12,7 +12,7 @@ final class NullCacheAdapter extends AbstractCacheAdapter
     #[\Override]
     public function clear(): bool
     {
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -38,6 +38,10 @@ final class NullCacheAdapter extends AbstractCacheAdapter
         return true;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -59,6 +63,10 @@ final class NullCacheAdapter extends AbstractCacheAdapter
         return $generations;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {
@@ -70,6 +78,7 @@ final class NullCacheAdapter extends AbstractCacheAdapter
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     #[\Override]
     public function multiFetch(array $keys): array

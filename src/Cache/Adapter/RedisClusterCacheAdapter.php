@@ -58,7 +58,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
                 return false;
             }
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }

@@ -148,7 +148,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function clear(): bool
     {
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $this->withExclusiveLock(
             fn(): bool => shm_put_var(

@@ -173,7 +173,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
     public function clear(): bool
     {
         $cleared = $this->client->set($this->generationKey(), self::newGeneration());
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $cleared;
     }

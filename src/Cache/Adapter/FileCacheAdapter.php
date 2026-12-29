@@ -40,7 +40,7 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
     {
         $ok = $this->clearDirectoryFiles($this->dataDirectory, '.cache');
         $ok = $this->clearDirectoryFiles($this->metadataDirectory, '.generation') && $ok;
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $ok;
     }

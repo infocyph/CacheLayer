@@ -284,6 +284,47 @@ test('bounded memory retains existing tag generations at capacity', function ():
         ->and(fn() => Cache::memory(maxTagGenerations: 0))->toThrow(CacheInvalidArgumentException::class);
 });
 
+test('deferred byte capacity accounts for encoded snapshots across removals and flushes', function (): void {
+    $value = str_repeat('a', 20);
+    $size = strlen(new CachePayloadCodec()->encode($value, null));
+    $cache = Cache::memory('deferred-bytes', new CacheOptions(maxDeferredBytes: 2 * $size));
+
+    expect($cache->saveDeferred($cache->getItem('first')->set($value)))->toBeTrue()
+        ->and($cache->saveDeferred($cache->getItem('second')->set($value)))->toBeTrue()
+        ->and($cache->saveDeferred($cache->getItem('first')->set(str_repeat('x', $size * 2))))->toBeFalse()
+        ->and($cache->get('first'))->toBe($value)
+        ->and($cache->saveDeferred($cache->getItem('third')->set($value)))->toBeFalse()
+        ->and($cache->delete('first'))->toBeTrue()
+        ->and($cache->saveDeferred($cache->getItem('third')->set($value)))->toBeTrue()
+        ->and($cache->commit())->toBeTrue()
+        ->and($cache->get('third'))->toBe($value)
+        ->and($cache->saveDeferred($cache->getItem('fourth')->set($value)))->toBeTrue()
+        ->and($cache->clear())->toBeTrue()
+        ->and($cache->saveDeferred($cache->getItem('fifth')->set($value)))->toBeTrue();
+});
+
+test('bounded deferred values detach objects and check capacity after serialization resumes', function (): void {
+    $value = str_repeat('a', 1_000);
+    $size = strlen(new CachePayloadCodec()->encode($value, null));
+    $cache = Cache::memory('deferred-detached', new CacheOptions(allowObjects: true, maxDeferredBytes: $size));
+    $object = (object) ['version' => 'original'];
+    expect($cache->saveDeferred($cache->getItem('state')->set($object)))->toBeTrue();
+    $object->version = 'mutated';
+
+    expect($cache->get('state'))->toEqual((object) ['version' => 'original'])
+        ->and($cache->commit())->toBeTrue()
+        ->and($cache->get('state'))->toEqual((object) ['version' => 'original']);
+
+    $write = new Fiber(fn(): bool => $cache->saveDeferred($cache->getItem('pending')->set(new PausingArrayCacheValue())));
+    $write->start();
+    expect($write->isSuspended())->toBeTrue()
+        ->and($cache->saveDeferred($cache->getItem('current')->set($value)))->toBeTrue();
+    $write->resume();
+    expect($write->getReturn())->toBeFalse()
+        ->and($cache->get('pending'))->toBeNull()
+        ->and($cache->get('current'))->toBe($value);
+});
+
 test('bounded deferred queues reject new keys at capacity and allow replacements', function (): void {
     $cache = Cache::memory('bounded-deferred', new CacheOptions(maxDeferredEntries: 1));
 
@@ -297,7 +338,7 @@ test('bounded deferred queues reject new keys at capacity and allow replacements
         ->and(fn() => new CacheOptions(maxDeferredEntries: 0))->toThrow(CacheInvalidArgumentException::class);
 });
 
-test('deferred commit uses one bulk persistence call and retains failures', function (): void {
+test('deferred commit uses one bulk persistence call and retains failures', function (?int $budget): void {
     $adapter = new class extends AbstractCacheAdapter
     {
         public int $bulkCalls = 0;
@@ -358,11 +399,17 @@ test('deferred commit uses one bulk persistence call and retains failures', func
             return true;
         }
 
-        /** @throws CacheInvalidArgumentException */
+        /**
+         * @throws CacheInvalidArgumentException
+         * @throws \InvalidArgumentException
+         * @throws \RuntimeException
+         */
         #[\Override]
         public function saveItems(array $items): bool
         {
-            unset($items);
+            foreach ($items as $item) {
+                expect($item->get())->toBeInt();
+            }
             $this->bulkCalls++;
             if ($this->bulkCalls === 2) {
                 $this->saveDeferred($this->createItem('first')->set(3));
@@ -373,6 +420,7 @@ test('deferred commit uses one bulk persistence call and retains failures', func
         }
     };
 
+    $adapter->configureOptions(new CacheOptions(maxDeferredBytes: $budget));
     $adapter->saveDeferred($adapter->getItem('first')->set(1));
     $adapter->saveDeferred($adapter->getItem('second')->set(2));
 
@@ -385,8 +433,7 @@ test('deferred commit uses one bulk persistence call and retains failures', func
         ->and($adapter->bulkCalls)->toBe(3)
         ->and($adapter->commit())->toBeTrue()
         ->and($adapter->bulkCalls)->toBe(3);
-});
-
+})->with([null, 1_024]);
 
 test('deferred state obeys PSR ordering and snapshot semantics', function (): void {
     $cache = Cache::memory('deferred-contract');

@@ -74,7 +74,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
                 [$this->ns, $bucket],
             );
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }

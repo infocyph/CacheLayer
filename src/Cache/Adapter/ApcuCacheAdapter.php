@@ -73,6 +73,10 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
             : $this->deleteItemsUnlocked($keys);
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -120,6 +124,10 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
         return $generations;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
     #[\Override]
     public function hasItem(string $key): bool
     {
@@ -131,6 +139,7 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
      * @throws CacheInvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     #[\Override]
     public function multiFetch(array $keys): array
@@ -236,6 +245,7 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
      * @phpstan-param array<string, CacheItem> $items
      * @phpstan-param array<mixed> $raw
      * @throws CacheInvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     private function appendFetchedHit(array &$items, string $key, array $raw): bool
     {
@@ -257,7 +267,7 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
     private function clearUnlocked(): bool
     {
         $cleared = $this->deleteMappedKeys($this->listKeys());
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $cleared;
     }
@@ -295,6 +305,7 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
 
     /**
      * @throws CacheInvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     private function hitItemFromBlob(string $key, string $blob): ?CacheItem
     {
