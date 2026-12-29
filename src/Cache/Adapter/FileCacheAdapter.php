@@ -159,26 +159,8 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         }
 
         $blob = $this->encodeItem($item, $expires['expiresAt']);
-        $tmp = tempnam($this->dataDirectory, 'c_');
-        if ($tmp === false) {
-            return false;
-        }
-        if (file_put_contents($tmp, $blob, LOCK_EX) === false) {
-            if (is_file($tmp)) {
-                unlink($tmp);
-            }
 
-            return false;
-        }
-        if (!rename($tmp, $this->fileFor($item->getKey()))) {
-            if (is_file($tmp)) {
-                unlink($tmp);
-            }
-
-            return false;
-        }
-
-        return true;
+        return $this->writeThenReplace($this->fileFor($item->getKey()), $blob);
     }
 
     /** @throws RuntimeException */

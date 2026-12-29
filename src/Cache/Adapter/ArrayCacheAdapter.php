@@ -30,6 +30,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
 
     private bool $codecCanYield = false;
 
+    private bool $nativeScalarEncodingOptional = false;
+
     /** @var array<string, string|CacheRecord|FencedReservation> */
     private array $store = [];
 
@@ -181,6 +183,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     {
         parent::configureOptions($options);
         $this->codecCanYield = $options->allowObjects || $options->allowClosures;
+        $this->nativeScalarEncodingOptional = $options->maxPayloadBytes === null;
         $this->nativeScalarReads = $this->nativeScalarReads
             && $options->integrityKey === null && $options->compressionThreshold === null;
     }
@@ -465,15 +468,31 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             return true;
         }
 
-        $blob = $this->encodeItem($item, $expiration['expiresAt']);
+        $expiresAt = $expiration['expiresAt'];
         if ($this->evictsEntries) {
-            $native = $this->nativeScalarReads ? $this->retainableScalar($item, $expiration['expiresAt']) : null;
-
-            return $this->storeBounded($mapped, $native ?? $blob);
+            return $this->storeBounded($mapped, $this->prepareBoundedRecord($item, $expiresAt));
         }
-        $this->store[$mapped] = $blob;
+        $this->store[$mapped] = $this->encodeItem($item, $expiresAt);
 
         return true;
+    }
+
+    /**
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    private function prepareBoundedRecord(CacheItemInterface $item, ?int $expiresAt): string|CacheRecord
+    {
+        $native = $this->nativeScalarReads && $item instanceof CacheItem && $item->getTagGenerations() === []
+            ? $this->retainableScalar($item->get(), $expiresAt)
+            : null;
+        if ($native !== null && $this->nativeScalarEncodingOptional) {
+            return $native;
+        }
+
+        $encoded = $this->encodeItem($item, $expiresAt);
+
+        return $native ?? $encoded;
     }
 
     /**
@@ -498,13 +517,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         unset($this->store[$mapped]);
     }
 
-    private function retainableScalar(CacheItemInterface $item, ?int $expiresAt): ?CacheRecord
+    private function retainableScalar(mixed $value, ?int $expiresAt): ?CacheRecord
     {
-        if (!$item instanceof CacheItem || $item->getTagGenerations() !== []) {
-            return null;
-        }
-        $value = $item->get();
-
         return is_int($value) || is_string($value) || is_bool($value) || $value === null
             ? new CacheRecord($value, $expiresAt)
             : null;

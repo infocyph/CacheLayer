@@ -33,6 +33,14 @@ jobs:
         run: php -d error_reporting=E_ALL -d opcache.enable_cli=0 tools/release/core-smoke.php
       - name: Core smoke with CLI OPcache
         run: php -d error_reporting=E_ALL -d opcache.enable_cli=1 tools/release/core-smoke.php
+      - name: Verify file cache writes at native storage capacity
+        if: matrix.os == 'ubuntu-latest' && matrix.php == '8.4'
+        run: |
+          docker run --rm --network none --memory 128m \
+            --tmpfs /cache:size=1048576,mode=0700 \
+            --env CACHELAYER_FILESYSTEM_PRESSURE=1 \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" --workdir /workspace \
+            php:8.4.26-cli-alpine3.24 php -d error_reporting=E_ALL tools/release/core-smoke.php
 
   clean-consumer:
     name: Clean no-dev consumer - PHP ${{ matrix.php }}

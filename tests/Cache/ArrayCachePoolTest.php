@@ -285,6 +285,19 @@ test('native scalar reads retain the encoded representation for signed or compre
         ->and($compressedCache->get('value'))->toBe($value);
 });
 
+test('eligible native writes avoid encoding when the payload cap is explicitly disabled', function (): void {
+    $adapter = new ArrayCacheAdapter('native-admission', maxEntries: 2, nativeScalarReads: true);
+    $cache = new Cache($adapter, options: new CacheOptions(maxPayloadBytes: null));
+    $codec = new ReflectionProperty(AbstractCacheAdapter::class, 'codec');
+
+    expect($cache->set('scalar', 'native'))->toBeTrue()
+        ->and($cache->get('scalar'))->toBe('native')
+        ->and($codec->getValue($adapter))->toBeNull()
+        ->and($cache->set('structured', ['encoded']))->toBeTrue()
+        ->and($cache->get('structured'))->toBe(['encoded'])
+        ->and($codec->getValue($adapter))->toBeInstanceOf(CachePayloadCodec::class);
+});
+
 test('bounded memory accounts for encoded bytes after writes, deletion and clear', function (): void {
     $value = str_repeat('x', 20);
     $limit = 2 * strlen(new CachePayloadCodec()->encode($value, null));

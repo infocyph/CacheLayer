@@ -22,6 +22,7 @@ Highlights:
 
 Expired files are removed lazily when encountered. Use bounded operational
 directory rotation when entries may expire without being read again.
+The same :doc:`filesystem capacity controls <file>` apply to PHP cache files.
 
 Good for environments where opcode cache integration is desired.
 

@@ -64,17 +64,12 @@ trait SecuresFilesystemDirectories
             return false;
         }
 
-        $temporary = tempnam(dirname($path), 'cl_');
-        $stored = $temporary !== false
-            && file_put_contents($temporary, $contents, LOCK_EX) === strlen($contents)
-            && rename($temporary, $path);
-        if (!$stored && is_string($temporary) && is_file($temporary)) {
-            unlink($temporary);
+        try {
+            return $this->writeThenReplace($path, $contents);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
         }
-        flock($lock, LOCK_UN);
-        fclose($lock);
-
-        return $stored;
     }
 
     protected function deleteFile(string $path): bool
@@ -109,6 +104,43 @@ trait SecuresFilesystemDirectories
         }
 
         return $bytes;
+    }
+
+    /** @param (Closure(string): void)|null $beforeReplace */
+    protected function writeThenReplace(string $path, string $contents, ?Closure $beforeReplace = null): bool
+    {
+        $directory = realpath(dirname($path));
+        if ($directory === false) {
+            return false;
+        }
+
+        // Capture tempnam's result so a fallback file can be removed too.
+        set_error_handler(static fn(): bool => true);
+
+        try {
+            $temporary = tempnam($directory, 'cl_');
+        } finally {
+            restore_error_handler();
+        }
+        if ($temporary === false) {
+            return false;
+        }
+
+        $replaced = false;
+
+        try {
+            if (dirname($temporary) !== $directory
+                || file_put_contents($temporary, $contents, LOCK_EX) !== strlen($contents)) {
+                return false;
+            }
+            $beforeReplace?->__invoke($path);
+
+            return $replaced = rename($temporary, $path);
+        } finally {
+            if (!$replaced) {
+                $this->deleteFile($temporary);
+            }
+        }
     }
 
     /** @param (Closure(string): void)|null $beforeDelete */

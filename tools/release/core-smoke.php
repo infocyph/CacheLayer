@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -48,5 +49,38 @@ $assert($phpFiles->set('disk', 'php-file-value', 30), 'PHP-files cache write fai
 $assert($phpFiles->get('disk') === 'php-file-value', 'PHP-files cache read failed.');
 $assert($file->clear(), 'File cache clear failed.');
 $assert($phpFiles->clear(), 'PHP-files cache clear failed.');
+
+if (getenv('CACHELAYER_FILESYSTEM_PRESSURE') === '1') {
+    $pressureDirectory = '/cache';
+    $options = new CacheOptions(failOpen: false);
+    $stores = [
+        Cache::file('release-file-pressure', $pressureDirectory, $options),
+        Cache::phpFiles('release-php-pressure', $pressureDirectory, $options),
+    ];
+    set_error_handler(static function (int $level, string $message, string $path, int $line): never {
+        throw new ErrorException($message, 0, $level, $path, $line);
+    });
+
+    try {
+        foreach ($stores as $store) {
+            $assert($store->set('entry', 'retained'), 'Unable to seed the capped filesystem.');
+            $before = disk_free_space($pressureDirectory);
+            $assert(is_float($before) && $before > 0 && $before <= 1_048_576, 'Expected a one-megabyte pressure mount.');
+
+            try {
+                $refused = !$store->set('entry', str_repeat('x', 1_200_000));
+            } catch (CacheBackendException) {
+                $refused = true;
+            }
+            $assert($refused && $store->get('entry') === 'retained', 'Filesystem pressure replaced a live value.');
+            $assert(disk_free_space($pressureDirectory) === $before, 'Filesystem pressure left a partial write.');
+            $assert($store->set('entry', 'recovered') && $store->get('entry') === 'recovered', 'Cache write failed after pressure.');
+            $assert($store->clear(), 'Unable to clear the pressure fixture.');
+        }
+    } finally {
+        restore_error_handler();
+    }
+    fwrite(STDOUT, "File and PHP-file capacity smoke passed.\n");
+}
 
 fwrite(STDOUT, sprintf("CacheLayer core release smoke passed on PHP %s.\n", PHP_VERSION));

@@ -25,8 +25,10 @@ The atomic capability is process-local only; it is not a distributed
 coordination mechanism.
 
 ``Cache::memory('local', maxEntries: 128, nativeScalarReads: true)`` keeps
-untagged strings, integers, booleans, and null in memory after ordinary
-payload admission. Reads reuse those values and their expiration. The mode
+untagged strings, integers, booleans, and null in memory. Reads reuse those
+values and their expiration. A configured payload cap still validates the
+encoded size at admission. With ``CacheOptions(maxPayloadBytes: null)``,
+eligible native writes skip encoding. The mode
 requires an entry limit. Tagged and structured values and caches with an
 integrity key or compression threshold use the encoded path. Use the encoded
 path when setting a retained-byte limit.

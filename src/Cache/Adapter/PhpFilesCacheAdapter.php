@@ -141,27 +141,8 @@ final class PhpFilesCacheAdapter extends AbstractCacheAdapter implements AtomicC
         $payload = var_export(base64_encode($blob), true);
         $code = "<?php\n\nreturn ['p' => {$payload}];\n";
         $file = $this->fileFor($item->getKey());
-        $tmp = tempnam($this->dataDirectory, 'pc_');
-        if ($tmp === false) {
-            return false;
-        }
-        if (file_put_contents($tmp, $code, LOCK_EX) === false) {
-            if (is_file($tmp)) {
-                unlink($tmp);
-            }
 
-            return false;
-        }
-        $this->invalidateOpcache($file);
-        if (!rename($tmp, $file)) {
-            if (is_file($tmp)) {
-                unlink($tmp);
-            }
-
-            return false;
-        }
-
-        return true;
+        return $this->writeThenReplace($file, $code, $this->invalidateOpcache(...));
     }
 
     /** @throws RuntimeException */
