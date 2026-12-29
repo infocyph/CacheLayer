@@ -206,7 +206,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
                     $key,
                     $obj,
                     true,
-                    CachePayloadCodec::toDateTime($exp),
+                    $exp,
                     $this->weakTags[$mapped] ?? [],
                 );
             }
@@ -254,7 +254,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
                     $key,
                     $object,
                     true,
-                    CachePayloadCodec::toDateTime($expiresAt),
+                    $expiresAt,
                     $this->weakTags[$mapped] ?? [],
                 );
 

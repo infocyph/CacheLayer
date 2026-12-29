@@ -384,7 +384,6 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
      */
     protected function genericItemFromRecord(string $key, CacheRecord $record): CacheItem
     {
-        CacheInput::key($key);
         $pending = $this->deferredRead($key);
         if ($pending !== null) {
             return $pending;
@@ -395,7 +394,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
             $key,
             $record->value,
             true,
-            CachePayloadCodec::toDateTime($record->expiresAt),
+            $record->expiresAt,
             $record->tags,
         );
     }
@@ -405,8 +404,6 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
      */
     protected function genericMiss(string $key): CacheItem
     {
-        CacheInput::key($key);
-
         return $this->deferredRead($key) ?? new CacheItem($this, $key);
     }
 

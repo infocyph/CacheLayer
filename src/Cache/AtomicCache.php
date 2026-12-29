@@ -113,11 +113,11 @@ final class AtomicCache implements AtomicCacheInterface
         CacheInput::key($key);
         $item = $this->backend(
             fn(): CacheItemInterface => $this->adapter->atomicGetAndDelete($key),
-            $this->adapter->createItem($key),
+            null,
             'atomic_get_and_delete',
         );
         $this->metric('atomic_get_and_delete');
-        if (!$item->isHit()) {
+        if ($item?->isHit() !== true) {
             $this->metric('atomic_get_and_delete_miss');
 
             return $default;

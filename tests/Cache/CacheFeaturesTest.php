@@ -578,6 +578,24 @@ test('remember lock identities include the cache namespace', function (): void {
         ->and($keys[0])->not->toBe($keys[1]);
 });
 
+test('cache items preserve numeric and mutable absolute expiration deadlines', function (): void {
+    $cache = Cache::memory('item-expiry-types');
+    $deadline = new \DateTime()->setTimestamp(time() + 30);
+    $item = \Infocyph\CacheLayer\Tests\Support\CacheFixture::item($cache, 'calendar');
+    $item->set('value')->expiresAt($deadline);
+    $deadline->modify('+30 seconds');
+
+    expect($cache->save($item))->toBeTrue()
+        ->and(\Infocyph\CacheLayer\Tests\Support\CacheFixture::item($cache, 'calendar')->expirationTimestamp())
+        ->toBe($deadline->getTimestamp());
+
+    $started = time();
+    expect($cache->set('integer', 'value', 60))->toBeTrue();
+    $expiresAt = \Infocyph\CacheLayer\Tests\Support\CacheFixture::item($cache, 'integer')->expirationTimestamp();
+    expect($expiresAt)->toBeGreaterThanOrEqual($started + 60)
+        ->and($expiresAt)->toBeLessThanOrEqual(time() + 60);
+});
+
 test('metrics collector exports hit and miss counters', function () use (&$featuresFixtureCache): void {
     $collector = new InMemoryCacheMetricsCollector();
     $featuresFixtureCache->setMetricsCollector($collector);

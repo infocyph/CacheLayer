@@ -14,6 +14,7 @@ use Psr\Cache\CacheItemInterface;
 final class CacheItem implements CacheItemInterface
 {
     /**
+     * @param DateTimeInterface|int|null $expiration An absolute date or Unix timestamp.
      * @param array<int|string, string> $tags
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
@@ -22,7 +23,7 @@ final class CacheItem implements CacheItemInterface
         private readonly string $key,
         private mixed $value = null,
         private readonly bool $hit = false,
-        private ?DateTimeInterface $expiration = null,
+        private DateTimeInterface|int|null $expiration = null,
         private array $tags = [],
     ) {
         CacheInput::key($key);
@@ -36,22 +37,18 @@ final class CacheItem implements CacheItemInterface
     /** @internal */
     public function expirationTimestamp(): ?int
     {
-        return $this->expiration?->getTimestamp();
+        return $this->expiration instanceof DateTimeInterface ? $this->expiration->getTimestamp() : $this->expiration;
     }
 
     /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
     #[\Override]
     public function expiresAfter(int|DateInterval|null $time): static
     {
-        if ($time === null) {
-            $this->expiration = null;
-
-            return $this;
-        }
-        $now = new DateTimeImmutable();
-        $this->expiration = is_int($time)
-            ? $now->setTimestamp(CacheInput::expiryTimestamp($time, $now->getTimestamp()))
-            : $now->add($time);
+        $this->expiration = match (true) {
+            $time === null => null,
+            is_int($time) => CacheInput::expiryTimestamp($time, time()),
+            default => new DateTimeImmutable()->add($time),
+        };
 
         return $this;
     }
@@ -85,8 +82,7 @@ final class CacheItem implements CacheItemInterface
     #[\Override]
     public function isHit(): bool
     {
-        return $this->hit
-            && ($this->expiration === null || $this->expiration->getTimestamp() > time());
+        return $this->hit && ($this->expiration === null || $this->expirationTimestamp() > time());
     }
 
     public function save(): static

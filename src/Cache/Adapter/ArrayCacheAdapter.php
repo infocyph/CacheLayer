@@ -118,7 +118,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             $key,
             $record->value,
             true,
-            CachePayloadCodec::toDateTime($record->expiresAt),
+            $record->expiresAt,
             $record->tags,
         );
     }
