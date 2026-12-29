@@ -619,11 +619,15 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function getItem(string $key): CacheItemInterface
     {
         CacheInput::key($key);
-        $item = $this->backend(
-            fn(): CacheItemInterface => $this->adapter->getItem($key),
-            null,
-            'read',
-        ) ?? $this->miss($key);
+
+        try {
+            $item = $this->options->detailedMetrics && $this->metrics !== null
+                ? $this->timeBackendCall(fn(): CacheItemInterface => $this->adapter->getItem($key), 'read')
+                : $this->adapter->getItem($key);
+        } catch (Throwable $failure) {
+            $this->reportBackendFailure($failure);
+            $item = $this->miss($key);
+        }
 
         return $this->validateTagSnapshot($item);
     }

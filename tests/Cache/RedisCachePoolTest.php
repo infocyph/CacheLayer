@@ -193,6 +193,26 @@ test('Redis setIfAbsent is conditional and TTL-aware', function () use (&$redisF
         ->and($redisFixtureCache->get('claim'))->toBe('after-expiry');
 });
 
+test('Redis batches cold tag initialization and preserves a generation created before the script', function () use (&$redisFixtureRedisClient): void {
+    $adapter = new \Infocyph\CacheLayer\Cache\Adapter\RedisCacheAdapter('cold-tags', client: $redisFixtureRedisClient);
+    $cache = new Cache($adapter, options: new CacheOptions(failOpen: false, redisScriptCache: true));
+    $tags = array_map(static fn(int $index): string => (string) $index, range(0, 300));
+
+    expect($cache->setTagged('record', 'value', $tags))->toBeTrue()
+        ->and($cache->setTagged('warm', 'value', $tags))->toBeTrue();
+    $item = \Infocyph\CacheLayer\Tests\Support\CacheFixture::item($cache, 'record');
+    expect($item->getTagGenerations())->toHaveCount(301)
+        ->and($cache->invalidateTag('128'))->toBeTrue()
+        ->and($cache->getMultiple(['record', 'warm']))->toBe(['record' => null, 'warm' => null]);
+
+    $winner = bin2hex(random_bytes(16));
+    expect($redisFixtureRedisClient->set('cold-tags:m:tag:existing', $winner))->toBeTrue();
+    // A peer can publish a generation after the initial batch read but before initialization.
+    $initialize = new \ReflectionMethod($adapter, 'initializeMissingTagBatches');
+    expect($initialize->invoke($adapter, ['existing', 'fresh']))->toMatchArray(['existing' => $winner])
+        ->and($redisFixtureRedisClient->get('cold-tags:m:tag:existing'))->toBe($winner);
+});
+
 test('Redis setIfAbsent can replace a stale tagged physical record', function () use (&$redisFixtureCache): void {
     $atomic = $redisFixtureCache->atomic() ?? throw new \RuntimeException('The test requires atomic cache capability.');
     $redisFixtureCache->setTagged('claim', 'stale', ['group']);

@@ -73,7 +73,11 @@ test('Valkey can use native script caching for atomic operations', function () u
         ->and($exchange->getAndSet('entry', 'initial', 60, 'missing'))->toBe('missing')
         ->and($exchange->getAndSet('entry', 'replacement', 60, 'missing'))->toBe('initial')
         ->and($exchange->compareAndDelete('entry', 'initial'))->toBeFalse()
-        ->and($exchange->compareAndDelete('entry', 'replacement'))->toBeTrue();
+        ->and($exchange->compareAndDelete('entry', 'replacement'))->toBeTrue()
+        ->and($cache->setTagged('tagged', 'value', ['alpha', 'beta']))->toBeTrue()
+        ->and($cache->get('tagged'))->toBe('value')
+        ->and($cache->invalidateTag('beta'))->toBeTrue()
+        ->and($cache->has('tagged'))->toBeFalse();
 });
 
 test('Valkey inherits bounded expiring write pipelines', function () use (&$valkeyFixtureValkeyClient): void {

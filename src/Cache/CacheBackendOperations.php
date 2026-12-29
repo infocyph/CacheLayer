@@ -24,12 +24,7 @@ trait CacheBackendOperations
                 ? $this->timeBackendCall($operation, $name)
                 : $operation();
         } catch (Throwable $failure) {
-            $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
+            $this->reportBackendFailure($failure);
 
             return $fallback;
         }
@@ -46,6 +41,17 @@ trait CacheBackendOperations
     {
         $this->metric($name . '_timed');
         $this->metric($name . '_microseconds', (int) ((float) $elapsedNanoseconds / 1_000.0));
+    }
+
+    /** @throws CacheBackendException */
+    private function reportBackendFailure(Throwable $failure): void
+    {
+        $this->metric('backend_failure');
+        if (!$this->options->failOpen) {
+            throw $failure instanceof CacheBackendException
+                ? $failure
+                : new CacheBackendException('Cache backend operation failed.', 0, $failure);
+        }
     }
 
     /**

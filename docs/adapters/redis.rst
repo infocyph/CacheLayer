@@ -56,6 +56,11 @@ transport error or script failure retains the normal backend failure behavior.
 See the `Redis EVALSHA command reference
 <https://redis.io/docs/latest/commands/evalsha/>`_.
 
+With this option enabled, a group of missing tag generations is initialized
+in batches of at most 128 tags. The script returns a generation created by
+another client before initialization. Existing generations are fetched with
+``MGET``.
+
 DSN notes:
 
 * host/port parsed from DSN

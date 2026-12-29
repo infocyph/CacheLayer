@@ -154,14 +154,15 @@ test('persistence across pool instances', function () use (&$fileFixtureCacheDir
     expect($again->get('persist'))->toBe('yes');
 });
 
-test('clear() removes everything', function () use (&$fileFixtureCache): void {
-    $fileFixtureCache->set('a', 1);
-    $fileFixtureCache->set('b', 2);
-
-    $fileFixtureCache->clear();
-
-    expect($fileFixtureCache->hasItem('a'))->toBeFalse()
-        ->and($fileFixtureCache->hasItem('b'))->toBeFalse();
+test('clear removes cache data and preserves auxiliary files', function () use (&$fileFixtureCache, &$fileFixtureCacheDir): void {
+    $auxiliary = $fileFixtureCacheDir . '/cache_tests/meta/fixture.lock';
+    expect(file_put_contents($auxiliary, 'auxiliary'))->toBe(9)
+        ->and($fileFixtureCache->set('a', 1))->toBeTrue()
+        ->and($fileFixtureCache->setTagged('b', 2, ['group']))->toBeTrue()
+        ->and($fileFixtureCache->clear())->toBeTrue()
+        ->and($fileFixtureCache->hasItem('a'))->toBeFalse()
+        ->and($fileFixtureCache->hasItem('b'))->toBeFalse()
+        ->and(file_get_contents($auxiliary))->toBe('auxiliary');
 });
 
 test('file adapter bulk getItems()', function () use (&$fileFixtureCache): void {

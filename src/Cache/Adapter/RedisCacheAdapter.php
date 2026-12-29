@@ -30,6 +30,26 @@ class RedisCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolI
 {
     use RedisAtomicOperations;
 
+    private const string INIT_MISSING_TAGS_SCRIPT = <<<'LUA'
+local generations = {}
+for index, key in ipairs(KEYS) do
+    local current = redis.call('GET', key)
+    if current and (#current ~= 32 or not string.match(current, '^[a-fA-F0-9]+$')) then
+        return redis.error_reply('ERR Invalid cache tag generation.')
+    end
+    generations[index] = current
+end
+for index, key in ipairs(KEYS) do
+    if not generations[index] then
+        generations[index] = ARGV[index]
+        redis.call('SET', key, ARGV[index])
+    end
+end
+return generations
+LUA;
+
+    private const int TAG_INIT_BATCH_SIZE = 128;
+
     private readonly string $ns;
 
     private readonly \Redis $redis;
@@ -335,6 +355,37 @@ class RedisCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolI
     }
 
     /**
+     * @param list<int|string> $tags
+     * @return array<int|string, string>
+     * @throws RuntimeException
+     */
+    private function initializeMissingTagBatches(array $tags): array
+    {
+        $generations = [];
+        foreach (array_chunk($tags, self::TAG_INIT_BATCH_SIZE) as $chunk) {
+            $keys = [];
+            $candidates = [];
+            foreach ($chunk as $tag) {
+                $keys[] = $this->mapTag((string) $tag);
+                $candidates[] = self::newGeneration();
+            }
+            $current = AdapterValueNormalizer::requireBatch(
+                $this->evaluateScript(self::INIT_MISSING_TAGS_SCRIPT, [...$keys, ...$candidates], count($keys)),
+                count($keys),
+            );
+            foreach ($chunk as $index => $tag) {
+                $generation = self::normalizeGeneration($current[$index]);
+                if ($generation === null) {
+                    throw new RuntimeException('Unable to initialize Redis tag generation.');
+                }
+                $generations[$tag] = $generation;
+            }
+        }
+
+        return $generations;
+    }
+
+    /**
      * @throws RuntimeException
      */
     private function initializeTagGeneration(string $tag, mixed $observed): string
@@ -364,6 +415,10 @@ class RedisCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolI
      */
     private function initializeTagGenerations(array $missing): array
     {
+        if (count($missing) > 1 && $this->options()->redisScriptCache && !array_any($missing, static fn(mixed $value): bool => is_string($value))) {
+            return $this->initializeMissingTagBatches(array_keys($missing));
+        }
+
         $generations = [];
         foreach ($missing as $tag => $value) {
             $generations[$tag] = $this->initializeTagGeneration((string) $tag, $value);

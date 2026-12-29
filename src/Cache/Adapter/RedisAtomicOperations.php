@@ -60,8 +60,8 @@ LUA;
     public function atomicCompareAndDelete(string $key, mixed $expected): bool
     {
         $mapped = $this->map($key);
-        $raw = RedisValueGuard::read($this->redis, $mapped);
-        if (!is_string($raw)) {
+        $raw = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        if ($raw === null) {
             return false;
         }
         $record = $this->decodeStateRecord($raw, $key);
@@ -103,8 +103,8 @@ LUA;
         }
 
         $mapped = $this->map($key);
-        $existing = RedisValueGuard::read($this->redis, $mapped);
-        if (!is_string($existing)) {
+        $existing = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        if ($existing === null) {
             return false;
         }
         $record = $this->decodeRecordFromBlob($existing, $key);
@@ -200,8 +200,8 @@ LUA;
             return true;
         }
 
-        $existing = RedisValueGuard::read($this->redis, $key);
-        if (!is_string($existing)) {
+        $existing = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $key));
+        if ($existing === null) {
             return RedisValueGuard::setNx($this->redis, $key, $blob, $options);
         }
 
@@ -224,8 +224,8 @@ LUA;
     private function consumeRequiredRecord(string $key): CacheItem
     {
         $mapped = $this->map($key);
-        $raw = RedisValueGuard::read($this->redis, $mapped);
-        if (!is_string($raw)) {
+        $raw = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        if ($raw === null) {
             return $this->genericMiss($key);
         }
 
@@ -266,8 +266,8 @@ LUA;
      */
     private function tryExchange(string $key, string $mapped, string $blob, ?int $deadline): ?CacheItem
     {
-        $existing = RedisValueGuard::read($this->redis, $mapped);
-        $record = is_string($existing) ? $this->decodeStateRecord($existing, $key) : null;
+        $existing = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        $record = $existing !== null ? $this->decodeStateRecord($existing, $key) : null;
         if ($record !== null && $record->tags !== []) {
             throw new RuntimeException('Atomic replacement requires an untagged record.');
         }
@@ -276,7 +276,7 @@ LUA;
             return $this->genericMiss($key);
         }
 
-        $stored = is_string($existing)
+        $stored = $existing !== null
             ? $this->replaceUnchanged($mapped, $existing, $blob, $ttl)
             : RedisValueGuard::conditionalResult($this->evaluateScript(
                 self::REPLACE_STALE_SCRIPT,

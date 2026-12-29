@@ -122,7 +122,7 @@ trait SecuresFilesystemDirectories
 
         $ok = true;
         foreach ($files as $file) {
-            if (!$file->isFile() || !str_ends_with($file->getFilename(), $suffix)) {
+            if (!str_ends_with($file->getFilename(), $suffix) || !$file->isFile()) {
                 continue;
             }
 
