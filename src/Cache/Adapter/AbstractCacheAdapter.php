@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheBatchResults;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\CacheRecord;
@@ -380,6 +381,19 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
 
         return true;
+    }
+
+    /**
+     * @param array<int|string, string> $snapshot
+     * @throws \RuntimeException
+     * @throws Throwable
+     */
+    final protected function tagSnapshotIsCurrent(array $snapshot): bool
+    {
+        return $snapshot === [] || CacheBatchResults::tagSnapshotMatches(
+            $snapshot,
+            $this->getTagGenerations(array_map(strval(...), array_keys($snapshot))),
+        );
     }
 
     /**

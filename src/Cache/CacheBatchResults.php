@@ -127,13 +127,6 @@ final class CacheBatchResults
     /** @param list<string> $keys */
     private static function requiresKeyPreservation(array $keys): bool
     {
-        return array_any(
-            $keys,
-            static function (string $key): bool {
-                $probe = [$key => true];
-
-                return array_key_first($probe) !== $key;
-            },
-        );
+        return array_any($keys, static fn(string $key): bool => (string) (int) $key === $key);
     }
 }

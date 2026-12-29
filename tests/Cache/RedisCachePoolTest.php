@@ -212,6 +212,18 @@ test('Redis compareAndSet strictly replaces one live untagged value', function (
         ->and($atomic->compareAndSet('version', 1, 3, 30))->toBeFalse();
 });
 
+test('Redis compareAndSet can refresh the TTL of the same untagged value', function () use (&$redisFixtureCache, &$redisFixtureRedisClient): void {
+    $atomic = $redisFixtureCache->atomic() ?? throw new RuntimeException('The test requires atomic cache capability.');
+    $physical = 'tests:d:ttl-refresh';
+    expect($redisFixtureCache->set('ttl-refresh', null, 15))->toBeTrue()
+        ->and($atomic->compareAndSet('ttl-refresh', false, false, 90))->toBeFalse()
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeLessThanOrEqual(15)
+        ->and($atomic->compareAndSet('ttl-refresh', null, null, 90))->toBeTrue()
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeGreaterThan(15)
+        ->and($redisFixtureCache->get('ttl-refresh', 'missing'))->toBeNull()
+        ->and($atomic->compareAndSet('missing', null, null, 90))->toBeFalse();
+});
+
 test('Redis compareAndSet does not claim atomic tag coordination', function () use (&$redisFixtureCache): void {
     $atomic = $redisFixtureCache->atomic() ?? throw new \RuntimeException('The test requires atomic cache capability.');
     $redisFixtureCache->setTagged('tagged', 'old', ['group'], 30);

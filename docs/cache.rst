@@ -311,6 +311,12 @@ metadata cannot join the same atomic replacement condition. Process-local and
 single-lock-domain backends can validate tag generations inside their atomic
 domain, but portable protocols should not depend on tagged CAS behavior.
 
+To refresh a live untagged value conditionally, pass the same expected and
+replacement values to ``compareAndSet($key, $expected, $expected, $ttl)``.
+The backend replaces the deadline only if its current value strictly matches
+the expected value. Cached ``null`` is a value and an absent key returns
+``false``.
+
 ``atomic()`` returns ``null`` rather than emulating missing backend primitives.
 APCu and ScyllaDB expose this capability only with ``atomicMode: true``;
 all consumers must use the same mode and ScyllaDB requires untagged entries.

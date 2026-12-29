@@ -111,7 +111,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
         $record = $this->decodeRecordFromBlob($extended['value'], $key);
         if (!$record instanceof CacheRecord
             || $record->namespaceGeneration !== $this->namespaceGeneration()
-            || !$this->recordTagsAreCurrent($record)) {
+            || !$this->tagSnapshotIsCurrent($record->tags)) {
             return $this->genericMiss($key);
         }
 
@@ -162,7 +162,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             : $this->decodeRecordFromBlob($current, $item->getKey());
         if ($record instanceof CacheRecord
             && $record->namespaceGeneration === $this->namespaceGeneration()
-            && $this->recordTagsAreCurrent($record)) {
+            && $this->tagSnapshotIsCurrent($record->tags)) {
             return false;
         }
 
@@ -500,26 +500,6 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             $value,
             'Unable to initialize Memcached namespace generation.',
         );
-    }
-
-    /**
-     * @throws RuntimeException
-     */
-    private function recordTagsAreCurrent(CacheRecord $record): bool
-    {
-        if ($record->tags === []) {
-            return true;
-        }
-
-        $current = $this->getTagGenerations(array_map(static fn(int|string $tag): string => (string) $tag, array_keys($record->tags)));
-        foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($current[$tag] ?? null) !== $generation) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**

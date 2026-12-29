@@ -617,13 +617,13 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         }
 
         $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), [], 'read_batch');
-        $byIdentity = [];
+        $byKey = [];
         foreach ($fetched as $item) {
-            $byIdentity["key:\0" . $item->getKey()] = $item;
+            $byKey[$item->getKey()] = $item;
         }
         $items = [];
         foreach ($keys as $key) {
-            $items[$key] = $byIdentity["key:\0" . $key] ?? $this->miss($key);
+            $items[$key] = $byKey[$key] ?? $this->miss($key);
         }
         $items = $this->validateTagSnapshots($items);
         $hits = 0;

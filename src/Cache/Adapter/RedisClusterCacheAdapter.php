@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Infocyph\CacheLayer\Cache\CacheInput;
-use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Psr\Cache\CacheItemInterface;
 use RuntimeException;
@@ -378,26 +377,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     private function readBatch(array $keys): array
     {
         return AdapterValueNormalizer::requireBatch($this->call('mget', $keys), count($keys));
-    }
-
-    /**
-     * @throws RuntimeException
-     */
-    private function recordTagsAreCurrent(CacheRecord $record): bool
-    {
-        if ($record->tags === []) {
-            return true;
-        }
-
-        $current = $this->getTagGenerations(array_map(static fn(int|string $tag): string => (string) $tag, array_keys($record->tags)));
-        foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($current[$tag] ?? null) !== $generation) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**

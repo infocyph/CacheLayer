@@ -514,32 +514,11 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
             return null;
         }
         $record = $this->decodeRecordFromBlob($payload, $key);
-        if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record)) {
+        if (!$record instanceof CacheRecord || !$this->tagSnapshotIsCurrent($record->tags)) {
             return null;
         }
 
         return $record;
-    }
-
-    /**
-     * @throws RuntimeException
-     * @throws Throwable
-     */
-    private function recordTagsAreCurrent(CacheRecord $record): bool
-    {
-        if ($record->tags === []) {
-            return true;
-        }
-
-        $current = $this->getTagGenerations(array_map(static fn(int|string $tag): string => (string) $tag, array_keys($record->tags)));
-        foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($current[$tag] ?? null) !== $generation) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**

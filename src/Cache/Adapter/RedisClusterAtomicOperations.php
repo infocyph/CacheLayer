@@ -141,7 +141,7 @@ LUA;
         $record = $this->decodeRecordFromBlob($blob, $key);
         if (!$record instanceof CacheRecord
             || $record->namespaceGeneration !== $generation
-            || !$this->recordTagsAreCurrent($record)) {
+            || !$this->tagSnapshotIsCurrent($record->tags)) {
             return $this->genericMiss($key);
         }
 
@@ -207,7 +207,7 @@ LUA;
             $record = $this->decodeRecordFromBlob($state['existing'], $item->getKey());
             if ($record instanceof CacheRecord
                 && $record->namespaceGeneration === $state['generation']
-                && $this->recordTagsAreCurrent($record)) {
+                && $this->tagSnapshotIsCurrent($record->tags)) {
                 return 0;
             }
             $replaceStale = true;

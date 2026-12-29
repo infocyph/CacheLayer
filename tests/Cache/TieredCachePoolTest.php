@@ -280,13 +280,14 @@ test('tiered bulk reads preserve numeric-string logical keys', function () {
     $l2 = new ArrayCacheAdapter('numeric-tier');
     $cache = Cache::tiered([$l1, $l2], writeToL1: false);
 
-    foreach (['0', '123', '-1', '01'] as $key) {
+    $outsideIntegerRange = (string) PHP_INT_MAX . '0';
+    foreach (['0', '123', '-1', '01', '-0', $outsideIntegerRange] as $key) {
         expect($cache->set($key, 'value-' . $key))->toBeTrue();
     }
     expect($cache->set('null', null))->toBeTrue();
 
-    $keys = static function (): Generator {
-        yield from ['0', '123', 'missing', '-1', '01', '123', 'null'];
+    $keys = static function () use ($outsideIntegerRange): Generator {
+        yield from ['0', '123', 'missing', '-1', '01', '-0', $outsideIntegerRange, '123', 'null'];
     };
     $actual = [];
     foreach ($cache->getMultiple($keys(), 'default') as $key => $value) {
@@ -299,6 +300,8 @@ test('tiered bulk reads preserve numeric-string logical keys', function () {
         ['missing', 'default'],
         ['-1', 'value--1'],
         ['01', 'value-01'],
+        ['-0', 'value--0'],
+        [$outsideIntegerRange, 'value-' . $outsideIntegerRange],
         ['123', 'value-123'],
         ['null', null],
     ]);
