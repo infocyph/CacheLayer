@@ -59,6 +59,20 @@ independent memoizer with up to 256 entries per bucket and 64 object buckets.
 The limit applies to entry counts. A new object computes without storing when
 the object limit is reached. Buckets for existing objects continue to work.
 
+Set ``maxRetainedBytes`` on an isolated memoizer to share one admission
+budget across the static bucket and all live object buckets. Accounting
+includes memoization keys, string bytes, fixed-size scalar charges, and
+the keys and values in bounded arrays. The total measures accounted payload,
+with PHP heap and cache bookkeeping outside that budget. Results remain
+native PHP values.
+
+A result that exceeds the remaining budget, contains an object, resource, or
+PHP reference, or exceeds the traversal limit is returned without caching.
+The budget cannot be combined with ``cacheFailures: true``. Expiry on
+access, entry-count eviction, object collection, and ``flush()`` reclaim
+the affected entries. This option applies to ``Memoizer``, including
+``get()`` and ``getFor()``.
+
 Overlapping calls can each compute a result. The first live result published
 for the key stays cached. A concurrent caller still receives its own result.
 By default, exceptions propagate and the next call retries the computation.

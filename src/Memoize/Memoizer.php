@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Memoize;
 
+use Closure;
 use Exception;
+use Infocyph\CacheLayer\Support\BoundedValueTraversal;
 use Infocyph\Runwire\Exception\CancelledException;
 use InvalidArgumentException;
 use WeakMap;
@@ -15,6 +17,11 @@ final class Memoizer
 
     private static ?self $instance = null;
 
+    /** @var (Closure(int): void)|null */
+    private readonly ?Closure $releaseRetained;
+
+    private readonly bool $usesEntries;
+
     private int $generation = 0;
 
     private int $hits = 0;
@@ -24,6 +31,8 @@ final class Memoizer
     /** @var WeakMap<object, array<string, mixed>> */
     private WeakMap $objectCache;
 
+    private int $retainedBytes = 0;
+
     /** @var array<string, mixed> */
     private array $staticCache = [];
 
@@ -32,8 +41,21 @@ final class Memoizer
         private readonly ?int $maxObjectBuckets = null,
         private readonly ?float $ttlSeconds = null,
         private readonly bool $cacheFailures = false,
+        private readonly ?int $maxRetainedBytes = null,
     ) {
         $this->objectCache = new WeakMap();
+        $this->usesEntries = $ttlSeconds !== null || $maxRetainedBytes !== null;
+        if ($maxRetainedBytes === null) {
+            $this->releaseRetained = null;
+
+            return;
+        }
+
+        // An entry can outlive a bucket or be shared by a clone.
+        $retainedBytes = &$this->retainedBytes;
+        $this->releaseRetained = static function (int $bytes) use (&$retainedBytes): void {
+            $retainedBytes -= $bytes;
+        };
     }
 
     public static function instance(): self
@@ -50,6 +72,7 @@ final class Memoizer
         ?int $maxObjectBuckets = null,
         ?float $ttlSeconds = null,
         bool $cacheFailures = false,
+        ?int $maxRetainedBytes = null,
     ): self {
         if ($maxEntries < 1 || ($maxObjectBuckets !== null && $maxObjectBuckets < 1)) {
             throw new InvalidArgumentException('Memoization entry and object bucket limits must be positive.');
@@ -63,7 +86,11 @@ final class Memoizer
             throw new InvalidArgumentException('Caching memoized failures requires a finite TTL.');
         }
 
-        return new self($maxEntries, $maxObjectBuckets, $ttlSeconds, $cacheFailures);
+        if ($maxRetainedBytes !== null && ($maxRetainedBytes < 1 || $cacheFailures)) {
+            throw new InvalidArgumentException('Memoization byte budgets must be positive and cannot retain failures.');
+        }
+
+        return new self($maxEntries, $maxObjectBuckets, $ttlSeconds, $cacheFailures, $maxRetainedBytes);
     }
 
     public function flush(): void
@@ -89,8 +116,8 @@ final class Memoizer
             $params,
         );
 
-        if ($this->ttlSeconds !== null) {
-            return $this->getExpiring(null, $cacheKey, $callable, $params, $this->ttlSeconds);
+        if ($this->usesEntries) {
+            return $this->getEntry(null, $cacheKey, $callable, $params);
         }
 
         if (array_key_exists($cacheKey, $this->staticCache)) {
@@ -125,8 +152,8 @@ final class Memoizer
             $params,
         );
 
-        if ($this->ttlSeconds !== null) {
-            return $this->getExpiring($object, $cacheKey, $callable, $params, $this->ttlSeconds);
+        if ($this->usesEntries) {
+            return $this->getEntry($object, $cacheKey, $callable, $params);
         }
 
         $bucket = $this->objectCache[$object] ?? [];
@@ -202,6 +229,28 @@ final class Memoizer
         return 'explicit:' . $length . ':' . $identity;
     }
 
+    /** @throws Exception */
+    private function admitEntry(string $key, ExpiringMemoizedValue $entry): bool
+    {
+        if ($this->maxRetainedBytes === null || $this->releaseRetained === null) {
+            return true;
+        }
+        $keyBytes = strlen($key);
+        $valueBytes = BoundedValueTraversal::accountedBytes(
+            $entry->result(),
+            $this->maxRetainedBytes - $this->retainedBytes - $keyBytes,
+        );
+        if ($valueBytes === null) {
+            return false;
+        }
+
+        $retainedBytes = $keyBytes + $valueBytes;
+        $entry->account($retainedBytes, $this->releaseRetained);
+        $this->retainedBytes += $retainedBytes;
+
+        return true;
+    }
+
     /** @param array<string, mixed> $bucket */
     private function discardExpired(?object $owner, string $key, array $bucket): void
     {
@@ -223,15 +272,14 @@ final class Memoizer
      * @param array<array-key, mixed> $params
      * @throws Exception
      */
-    private function getExpiring(
+    private function getEntry(
         ?object $owner,
         string $key,
         callable $callable,
         array $params,
-        float $ttl,
     ): mixed {
         $bucket = $owner === null ? $this->staticCache : ($this->objectCache[$owner] ?? []);
-        /** @var ExpiringMemoizedValue|null $current Configured TTL buckets contain expiring entries. */
+        /** @var ExpiringMemoizedValue|null $current */
         $current = $bucket[$key] ?? null;
         if ($current?->isLive()) {
             ++$this->hits;
@@ -247,34 +295,39 @@ final class Memoizer
         $generation = $this->generation;
 
         try {
-            $entry = new ExpiringMemoizedValue($callable(...$params), $ttl);
+            $entry = new ExpiringMemoizedValue($callable(...$params), $this->ttlSeconds);
         } catch (Exception $failure) {
             if (!$this->cacheFailures || $failure instanceof CancelledException) {
                 throw $failure;
             }
-            $entry = new ExpiringMemoizedValue(null, $ttl, $failure);
+            $entry = new ExpiringMemoizedValue(null, $this->ttlSeconds, $failure);
         }
         if ($generation === $this->generation) {
-            $this->publishExpiring($owner, $key, $entry);
+            $this->publishEntry($owner, $key, $entry);
         }
 
         return $entry->result();
     }
 
-    private function publishExpiring(?object $owner, string $key, ExpiringMemoizedValue $entry): void
+    /** @throws Exception */
+    private function publishEntry(?object $owner, string $key, ExpiringMemoizedValue $entry): void
     {
         if ($owner === null) {
             $bucket = &$this->staticCache;
         } else {
             $bucket = $this->objectCache[$owner] ?? [];
         }
-        /** @var ExpiringMemoizedValue|null $current Configured TTL buckets contain expiring entries. */
+        /** @var ExpiringMemoizedValue|null $current */
         $current = $bucket[$key] ?? null;
         if ($current?->isLive()) {
             return;
         }
         if ($owner !== null && !isset($this->objectCache[$owner])
             && $this->maxObjectBuckets !== null && count($this->objectCache) >= $this->maxObjectBuckets) {
+            return;
+        }
+
+        if (!$this->admitEntry($key, $entry)) {
             return;
         }
 

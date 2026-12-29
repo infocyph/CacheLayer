@@ -26,7 +26,8 @@ Cache policies
   adapter or a SQLite-only Node cache. A peer using the same SQLite file and
   namespace can revoke the reservation by invalidating or replacing the key.
 * :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable
-  identities, and opt-in retention of exceptions.
+  identities, opt-in retention of exceptions, and a shared accounted byte
+  budget for native scalar and reference-free array results.
 * ``Cache::withRequestMemo()`` confines read memoization to a request or job.
   Its callback owns a bounded first tier and shares the underlying store.
 * :doc:`adapters/tiered` documents host-controlled upper-tier read bypass

@@ -455,8 +455,69 @@ test('explicit memoization identities are scoped by their arguments and owner', 
         ->and($memo->get($actual, [2]))->toBe(4);
 });
 
-test('expiring memoization respects overlapping publication and flush', function (): void {
-    $memo = Memoizer::isolated(ttlSeconds: 30.0);
+test('memoized values share one byte budget across static and weak object buckets', function (): void {
+    $memo = Memoizer::isolated(maxRetainedBytes: 96);
+    $owner = new stdClass();
+    $load = static fn(): string => str_repeat('a', 64);
+    $other = static fn(): string => str_repeat('b', 64);
+
+    expect($memo->getFor($owner, $load, identity: 'first'))->toBe($load())
+        ->and($memo->getFor($owner, $other, identity: 'first'))->toBe($load())
+        ->and($memo->get($other, identity: 'second'))->toBe($other())
+        ->and($memo->get($load, identity: 'second'))->toBe($load());
+
+    $reference = WeakReference::create($owner);
+    unset($owner);
+
+    expect($reference->get())->toBeNull()
+        ->and($memo->get($other, identity: 'second'))->toBe($other())
+        ->and($memo->get($load, identity: 'second'))->toBe($other());
+    $memo->flush();
+    expect($memo->get($load, identity: 'second'))->toBe($load())
+        ->and($memo->get($other, identity: 'second'))->toBe($load());
+});
+
+test('memoized byte admission preserves native data and skips graphs with mutable references', function (): void {
+    $memo = Memoizer::isolated(maxRetainedBytes: 256);
+    $data = ['names' => ['north', 'south'], 'known' => null];
+    expect($memo->get(static fn(): array => $data, identity: 'data'))->toBe($data)
+        ->and($memo->get(static fn(): array => [], identity: 'data'))->toBe($data);
+
+    $recursive = [];
+    $recursive['self'] = &$recursive;
+    $value = 1;
+    $withReference = [&$value];
+    expect($memo->get(static fn(): array => $recursive, identity: 'cycle'))->toBeArray()
+        ->and($memo->get(static fn(): array => ['new'], identity: 'cycle'))->toBe(['new'])
+        ->and($memo->get(static fn(): array => $withReference, identity: 'reference'))->toBe([1])
+        ->and($memo->get(static fn(): array => ['new'], identity: 'reference'))->toBe(['new']);
+
+    $object = new stdClass();
+    expect($memo->get(static fn(): object => $object, identity: 'object'))->toBe($object)
+        ->and($memo->get(static fn(): ?object => null, identity: 'object'))->toBeNull()
+        ->and(fn() => Memoizer::isolated(maxRetainedBytes: 0))->toThrow(\InvalidArgumentException::class)
+        ->and(fn() => Memoizer::isolated(ttlSeconds: 1.0, cacheFailures: true, maxRetainedBytes: 256))
+        ->toThrow(\InvalidArgumentException::class);
+});
+
+test('entry-count eviction and observed expiry release memoization byte charges', function (): void {
+    $load = static fn(): string => str_repeat('a', 64);
+    $other = static fn(): string => str_repeat('b', 64);
+    $memo = Memoizer::isolated(maxEntries: 1, maxRetainedBytes: 165);
+    $memo->get($load, identity: 'first');
+    $memo->get($load, identity: 'next');
+    expect($memo->get($load, identity: 'third'))->toBe($load())
+        ->and($memo->get($other, identity: 'third'))->toBe($load());
+
+    $expiring = Memoizer::isolated(ttlSeconds: 0.1, maxRetainedBytes: 96);
+    $expiring->get($load, identity: 'first');
+    usleep(150_000);
+    expect($expiring->get($other, identity: 'first'))->toBe($other())
+        ->and($expiring->get($load, identity: 'first'))->toBe($other());
+});
+
+test('expiring memoization respects overlapping publication and flush', function (?int $maxRetainedBytes): void {
+    $memo = Memoizer::isolated(ttlSeconds: 30.0, maxRetainedBytes: $maxRetainedBytes);
     $owner = new stdClass();
     $pause = static function (): string {
         Fiber::suspend();
@@ -478,7 +539,7 @@ test('expiring memoization respects overlapping publication and flush', function
     $second->resume();
     expect($second->getReturn())->toBe('older')
         ->and($memo->get($newer, identity: 'flush'))->toBe('newer');
-});
+})->with([null, 96]);
 
 test('finite memoized failure caching preserves thrown instances and propagates cancellation', function (): void {
     $memo = Memoizer::isolated(ttlSeconds: 30.0, cacheFailures: true);

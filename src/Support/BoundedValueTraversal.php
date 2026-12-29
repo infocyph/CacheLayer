@@ -13,6 +13,14 @@ final class BoundedValueTraversal
 
     private const int MAX_NODES = 65_536;
 
+    public static function accountedBytes(mixed $value, int $limit): ?int
+    {
+        $remaining = $limit;
+        $nodes = 0;
+
+        return self::charge($value, 0, $remaining, $nodes) ? $limit - $remaining : null;
+    }
+
     /**
      * @param (callable(mixed): void)|null $validateLeaf
      * @throws InvalidArgumentException
@@ -40,6 +48,36 @@ final class BoundedValueTraversal
         if ($nodes > self::MAX_NODES) {
             throw new InvalidArgumentException('The value graph exceeds the supported traversal budget.');
         }
+    }
+
+    private static function charge(mixed $value, int $depth, int &$remaining, int &$nodes): bool
+    {
+        $bytes = match (true) {
+            is_string($value) => max(1, strlen($value)),
+            is_int($value), is_float($value) => 8,
+            $value === null, is_bool($value), is_array($value) => 1,
+            default => null,
+        };
+        if ($bytes === null || $bytes > $remaining || $depth > self::MAX_DEPTH || ++$nodes > self::MAX_NODES) {
+            return false;
+        }
+        $remaining -= $bytes;
+
+        return !is_array($value) || self::chargeArray($value, $depth, $remaining, $nodes);
+    }
+
+    /** @param array<mixed> $values */
+    private static function chargeArray(array $values, int $depth, int &$remaining, int &$nodes): bool
+    {
+        return array_all($values, static function (mixed $value, int|string $key) use ($values, $depth, &$remaining, &$nodes): bool {
+            $keyBytes = is_int($key) ? 8 : max(1, strlen($key));
+            if ($keyBytes > $remaining || ReflectionReference::fromArrayElement($values, $key) !== null) {
+                return false;
+            }
+            $remaining -= $keyBytes;
+
+            return self::charge($value, $depth + 1, $remaining, $nodes);
+        });
     }
 
     /**
