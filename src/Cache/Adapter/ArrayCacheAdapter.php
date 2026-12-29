@@ -400,6 +400,16 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return !$this->evictsEntries;
     }
 
+    /** @param string|CacheRecord|FencedReservation|null $entry */
+    private static function entryIdentity(string|CacheRecord|array|null $entry): string
+    {
+        return match (true) {
+            $entry instanceof CacheRecord => (string) spl_object_id($entry),
+            is_array($entry) => serialize($entry),
+            default => (string) $entry,
+        };
+    }
+
     /** @throws CacheInvalidArgumentException */
     private function atomicExpiry(CacheItemInterface $item): int|false|null
     {
@@ -436,7 +446,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     /** @param string|CacheRecord|FencedReservation|null $expected */
     private function hasSameEntry(string $mapped, string|CacheRecord|array|null $expected): bool
     {
-        return ($this->store[$mapped] ?? null) === $expected;
+        $current = $this->store[$mapped] ?? null;
+
+        return get_debug_type($current) === get_debug_type($expected)
+            && hash_equals(self::entryIdentity($current), self::entryIdentity($expected));
     }
 
     private function map(string $key): string

@@ -140,7 +140,9 @@ LUA;
         if ($raw !== null) {
             $record = $this->decodeRecordFromBlob($raw, $key);
             if ($record !== null) {
-                return $this->genericItemFromRecord($key, $record);
+                return $record->namespaceGeneration === null
+                    ? $this->genericItemFromRecord($key, $record)
+                    : $this->genericMiss($key);
             }
             RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $raw, $this->options()->redisScriptCache);
         }
@@ -221,7 +223,9 @@ LUA;
 
             $record = $this->decodeRecordFromBlob($v, $k);
             if ($record !== null) {
-                $items[$k] = $this->genericItemFromRecord($k, $record);
+                $items[$k] = $record->namespaceGeneration === null
+                    ? $this->genericItemFromRecord($k, $record)
+                    : $this->genericMiss($k);
 
                 continue;
             }

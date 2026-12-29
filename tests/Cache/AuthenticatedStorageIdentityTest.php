@@ -78,7 +78,11 @@ test('strict signed SQL cache preserves rejected rows', function (bool $node): v
         }));
         $resolver->start();
         try {
-            expect(fn(): mixed => $atomic->getAndDelete('resolving'))->toThrow(CacheBackendException::class);
+            expect($strict->get('resolving', 'missing'))->toBe('missing')
+                ->and($strict->getMultiple(['resolving'], 'missing'))->toBe(['resolving' => 'missing'])
+                ->and($atomic->compareAndSet('resolving', null, 'unexpected'))->toBeFalse()
+                ->and(fn(): mixed => $strict->rememberFenced('resolving', static fn(): string => 'unexpected'))
+                ->toThrow(CacheBackendException::class);
         } finally {
             $resolver->resume();
         }

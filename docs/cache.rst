@@ -180,8 +180,9 @@ different resolver costs.
 Fenced resolution
 ~~~~~~~~~~~~~~~~~
 
-Use ``rememberFenced()`` on a non-evicting array cache shared by Fibers or
-on Node Cache with APCu disabled and a shared local SQLite file.
+Use ``rememberFenced()`` on a non-evicting array cache shared by Fibers, on
+Node Cache with APCu disabled and a shared local SQLite file, or on standalone
+Redis and Valkey.
 
 .. code-block:: php
 
@@ -205,6 +206,17 @@ wall-clock time and cover distinct connections to the same file and namespace.
 SQLite keeps the reservation in the entry's existing row, so successful
 deletes, clears, and writes revoke it across processes. Expired SQLite
 reservations can be reclaimed on the next resolution or pruned by maintenance.
+
+For standalone Redis and Valkey, peers must use the same primary, database,
+namespace and payload integrity configuration. Use phpredis clients with
+serialization, compression and additional key prefixes disabled. Upgrade all
+participating cache readers before enabling fenced resolution in a namespace.
+Keep the client outside caller-owned transactions and pipelines.
+The reservation occupies the data key, has a native TTL, and appears as a miss
+on ordinary reads. Redis checks the exact reservation and captured tag
+generations in the same script that publishes the result. Resolver leases use
+server expiry, so an old resolver cannot publish after eviction or expiry.
+See :doc:`adapters/redis` for the connection and scripting requirements.
 
 Atomic coordination capability
 ------------------------------

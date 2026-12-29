@@ -23,8 +23,9 @@ Cache policies
   encoded payload bytes and tag generations, with bounded cleanup under
   admission pressure.
 * ``rememberFenced()`` protects publication in a shared non-evicting array
-  adapter or a SQLite-only Node cache. A peer using the same SQLite file and
-  namespace can revoke the reservation by invalidating or replacing the key.
+  adapter, SQLite-only Node, and standalone Redis and Valkey. Peers using the
+  same storage authority can revoke a reservation by invalidating or
+  replacing the key.
 * :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable
   identities, opt-in retention of exceptions, and a shared accounted byte
   budget for native scalar and reference-free array results.

@@ -25,8 +25,6 @@ trait NodeSqliteAtomicOperations
 {
     private const string FENCE_CLOCK = "((julianday('now') - 2440587.5) * 86400.0)";
 
-    private const string FENCE_PREFIX = 'node-resolver:';
-
     private int $activeFences = 0;
 
     /**
@@ -150,6 +148,8 @@ trait NodeSqliteAtomicOperations
      * @throws NodeCacheStorageException
      * @throws \Random\RandomException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
      */
     public function reserveFenced(string $key, array $tags): array
     {
@@ -161,11 +161,8 @@ trait NodeSqliteAtomicOperations
             [':namespace' => $this->namespace, ':key' => $mapped],
         )->fetchColumn());
         if ($previous !== null) {
-            if (str_starts_with($previous, self::FENCE_PREFIX)) {
-                throw new CacheBackendException('A node cache resolver cannot reserve publication for this key.');
-            }
             $record = $this->decodeStateRecord($previous, $key);
-            if ($record !== null && $this->atomicTagsCurrent($record->tags)) {
+            if ($record !== null && ($record->namespaceGeneration !== null || $this->atomicTagsCurrent($record->tags))) {
                 throw new CacheBackendException('A node cache resolver cannot reserve publication for this key.');
             }
         }
@@ -174,7 +171,7 @@ trait NodeSqliteAtomicOperations
         if ($this->activeFences >= 128) {
             throw new CacheBackendException('The node cache reached its active resolver limit.');
         }
-        $owner = self::FENCE_PREFIX . self::newGeneration();
+        $owner = $this->encodeItem($this->createItem($key), null, self::newGeneration());
         $deadline = microtime(true) + $this->options()->rememberLockLeaseSeconds;
         $changed = $this->fencedStatement(
             'INSERT INTO ' . self::TABLE . ' (namespace, cache_key, payload, expires_at) '

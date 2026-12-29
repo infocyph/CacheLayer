@@ -60,8 +60,9 @@ trait ResolvesCacheValues
     ): mixed {
         $authority = $this->adapter instanceof NodeCacheAdapter ? $this->adapter->fencedAuthority() : $this->adapter;
         if (!$authority instanceof NodeSqliteCacheAdapter
+            && !($authority instanceof Adapter\RedisCacheAdapter && $authority->supportsFencedResolution())
             && !($authority instanceof Adapter\ArrayCacheAdapter && $authority->supportsAtomicCache())) {
-            throw new CacheInvalidArgumentException('Fenced resolution requires a non-evicting array cache or a SQLite-only Node cache.');
+            throw new CacheInvalidArgumentException('Fenced resolution requires a supported array, Node SQLite, Redis or Valkey authority.');
         }
         CacheInput::key($key);
         $ttl = CacheInput::ttl($ttl);

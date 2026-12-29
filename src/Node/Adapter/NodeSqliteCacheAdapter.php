@@ -175,7 +175,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         }
 
         $record = $this->decodeStateRecord(AdapterValueNormalizer::nullableString($row['payload'] ?? null) ?? false, $key);
-        if ($record === null) {
+        if ($record === null || $record->namespaceGeneration !== null) {
             return $this->genericMiss($key);
         }
 
@@ -260,7 +260,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
                 continue;
             }
             $record = $this->decodeStateRecord($payload, $key);
-            if ($record === null) {
+            if ($record === null || $record->namespaceGeneration !== null) {
                 $items[$key] = $this->genericMiss($key);
 
                 continue;
