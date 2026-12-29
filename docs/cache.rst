@@ -335,6 +335,32 @@ policy: ``setIfAbsent()`` and ``compareAndSet()`` return ``false`` and
 ``getAndDelete()`` returns the provided default while ``backend_failure`` is
 recorded.
 
+Atomic exchange on Redis and Valkey
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``Cache::atomicExchange()`` exposes the exchange capability on standalone
+Redis and Valkey. It returns ``null`` for other pool configurations.
+
+.. code-block:: php
+
+   $exchange = $cache->atomicExchange();
+   if ($exchange !== null) {
+       $old = $exchange->getAndSet('state', 'next', ttl: 30, default: 'absent');
+       $deleted = $exchange->compareAndDelete('state', 'next');
+   }
+
+Both methods work on untagged records. A strict value match is required to
+delete, including for cached ``null``. An exchange with a positive or absent
+TTL installs the replacement and returns the former live value. It returns
+the supplied default for a missing or expired value or a non-positive TTL.
+A non-positive TTL leaves storage untouched. Live tagged records are ineligible
+for exchange. Strict signed caches also preserve rejected records.
+
+The backend compares the observed record at the point of mutation. An
+exchange makes at most four attempts and retries only confirmed concurrent
+changes. An unknown native outcome follows the configured backend failure
+policy.
+
 Immutable options
 -----------------
 

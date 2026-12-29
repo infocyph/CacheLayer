@@ -28,41 +28,7 @@ use RuntimeException;
  */
 class RedisCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolInterface
 {
-    private const string COMPARE_AND_SET_SCRIPT = <<<'LUA'
-local current = redis.call('GET', KEYS[1])
-if not current or current ~= ARGV[1] then
-    return 0
-end
-local ttl = tonumber(ARGV[3])
-if ttl and ttl > 0 then
-    redis.call('SET', KEYS[1], ARGV[2], 'EX', ttl)
-else
-    redis.call('SET', KEYS[1], ARGV[2])
-end
-return 1
-LUA;
-
-    private const string GET_AND_DELETE_SCRIPT = <<<'LUA'
-local value = redis.call('GET', KEYS[1])
-if not value then
-    return 0
-end
-redis.call('DEL', KEYS[1])
-return value
-LUA;
-
-    private const string REPLACE_STALE_SCRIPT = <<<'LUA'
-local current = redis.call('GET', KEYS[1])
-if current and current ~= ARGV[1] then
-    return 0
-end
-if tonumber(ARGV[3]) > 0 then
-    redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
-else
-    redis.call('SET', KEYS[1], ARGV[2])
-end
-return 1
-LUA;
+    use RedisAtomicOperations;
 
     private readonly string $ns;
 
@@ -90,120 +56,6 @@ LUA;
 
         $this->ns = CacheInput::namespace($namespace);
         $this->redis = $client ?? $this->connect($dsn);
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws InvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function atomicCompareAndSet(
-        string $key,
-        mixed $expected,
-        CacheItemInterface $replacement,
-    ): bool {
-        if (!$this->supportsItem($replacement)) {
-            throw new CacheInvalidArgumentException('The cache item belongs to another pool.');
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($replacement);
-        $ttl = $expiration['ttl'];
-        if ($ttl !== null && $ttl <= 0) {
-            return false;
-        }
-
-        $mapped = $this->map($key);
-        $existing = RedisValueGuard::read($this->redis, $mapped);
-        if (!is_string($existing)) {
-            return false;
-        }
-        $record = $this->decodeRecordFromBlob($existing, $key);
-        if (!$record instanceof CacheRecord || $record->tags !== [] || $record->value !== $expected) {
-            return false;
-        }
-
-        $blob = $this->encodeItem($replacement, $expiration['expiresAt']);
-
-        return RedisValueGuard::conditionalResult($this->evaluateScript(
-            self::COMPARE_AND_SET_SCRIPT,
-            [$mapped, $existing, $blob, (string) ($ttl ?? 0)],
-            1,
-        ));
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function atomicGetAndDelete(string $key): CacheItemInterface
-    {
-        $this->discardDeferredKey($key);
-
-        if ($this->requiresValidRecords) {
-            return $this->consumeRequiredRecord($key);
-        }
-
-        $raw = $this->evaluateScript(self::GET_AND_DELETE_SCRIPT, [$this->map($key)], 1);
-        if ($raw === 0) {
-            return $this->genericMiss($key);
-        }
-        if (!is_string($raw)) {
-            throw new RuntimeException('Redis atomic consume returned an invalid result.');
-        }
-
-        $record = $this->decodeRecordFromBlob($raw, $key);
-        if (!$record instanceof CacheRecord || !$this->tagSnapshotIsCurrent($record->tags)) {
-            return $this->genericMiss($key);
-        }
-
-        return $this->genericItemFromRecord($key, $record);
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws InvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function atomicSetIfAbsent(CacheItemInterface $item): bool
-    {
-        if (!$this->supportsItem($item)) {
-            throw new CacheInvalidArgumentException('The cache item belongs to another pool.');
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($item);
-        $ttl = $expiration['ttl'];
-        if ($ttl !== null && $ttl <= 0) {
-            return false;
-        }
-
-        $key = $this->map($item->getKey());
-        $blob = $this->encodeItem($item, $expiration['expiresAt']);
-        $options = ['nx'];
-        if ($ttl !== null) {
-            $options['ex'] = max(1, $ttl);
-        }
-        if (RedisValueGuard::setNx($this->redis, $key, $blob, $options)) {
-            return true;
-        }
-
-        $existing = RedisValueGuard::read($this->redis, $key);
-        if (!is_string($existing)) {
-            return RedisValueGuard::setNx($this->redis, $key, $blob, $options);
-        }
-
-        $record = $this->decodeRecordFromBlob($existing, $item->getKey());
-        if ($record instanceof CacheRecord && $this->tagSnapshotIsCurrent($record->tags)) {
-            return false;
-        }
-
-        return RedisValueGuard::conditionalResult($this->evaluateScript(
-            self::REPLACE_STALE_SCRIPT,
-            [$key, $existing, $blob, (string) ($ttl ?? 0)],
-            1,
-        ));
     }
 
     #[\Override]
@@ -469,39 +321,6 @@ LUA;
         } catch (InvalidArgumentException $exception) {
             throw new RuntimeException('Invalid Redis-compatible DSN.', 0, $exception);
         }
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws RuntimeException
-     */
-    private function consumeRequiredRecord(string $key): CacheItem
-    {
-        $mapped = $this->map($key);
-        $raw = RedisValueGuard::read($this->redis, $mapped);
-        if (!is_string($raw)) {
-            return $this->genericMiss($key);
-        }
-
-        $record = $this->decodeStateRecord($raw, $key);
-        if (!$record instanceof CacheRecord) {
-            return $this->genericMiss($key);
-        }
-
-        $tagKeys = array_map(fn(int|string $tag): string => $this->mapTag((string) $tag), array_keys($record->tags));
-        $deleted = RedisValueGuard::conditionalDeletionResult($this->evaluateScript(
-            RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
-            [$mapped, ...$tagKeys, $raw, ...array_values($record->tags)],
-            1 + count($tagKeys),
-        ));
-        if ($deleted === null) {
-            return $this->genericMiss($key);
-        }
-        if (!$deleted) {
-            throw new RuntimeException('The cache record changed during atomic consumption.');
-        }
-
-        return $this->genericItemFromRecord($key, $record);
     }
 
     /**

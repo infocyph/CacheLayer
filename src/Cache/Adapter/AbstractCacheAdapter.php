@@ -325,6 +325,11 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return $this->options ??= new CacheOptions();
     }
 
+    protected function ownsItem(CacheItemInterface $item): bool
+    {
+        return $item instanceof CacheItem && $item->belongsTo($this);
+    }
+
     protected function resetLocalMetadata(): void
     {
         $this->localMetadata = [];
@@ -422,11 +427,6 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
 
         return $this->genericItemFromRecord($key, $record);
-    }
-
-    private function ownsItem(CacheItemInterface $item): bool
-    {
-        return $item instanceof CacheItem && $item->belongsTo($this);
     }
 
     private function payloadCodec(): CachePayloadCodec

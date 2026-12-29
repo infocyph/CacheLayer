@@ -64,11 +64,16 @@ test('valkey adapter stores and retrieves values', function () use (&$valkeyFixt
 test('Valkey can use native script caching for atomic operations', function () use (&$valkeyFixtureValkeyClient): void {
     $cache = Cache::valkey('valkey-tests', client: $valkeyFixtureValkeyClient, options: new CacheOptions(redisScriptCache: true));
     $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Valkey atomic capability.');
+    $exchange = $cache->atomicExchange() ?? throw new RuntimeException('Expected Valkey exchange capability.');
 
     expect($atomic->setIfAbsent('entry', 'old'))->toBeTrue()
         ->and($atomic->compareAndSet('entry', 'old', 'new'))->toBeTrue()
         ->and($atomic->getAndDelete('entry'))->toBe('new')
-        ->and($atomic->getAndDelete('entry', 'missing'))->toBe('missing');
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBe('missing')
+        ->and($exchange->getAndSet('entry', 'initial', 60, 'missing'))->toBe('missing')
+        ->and($exchange->getAndSet('entry', 'replacement', 60, 'missing'))->toBe('initial')
+        ->and($exchange->compareAndDelete('entry', 'initial'))->toBeFalse()
+        ->and($exchange->compareAndDelete('entry', 'replacement'))->toBeTrue();
 });
 
 test('Valkey inherits bounded expiring write pipelines', function () use (&$valkeyFixtureValkeyClient): void {

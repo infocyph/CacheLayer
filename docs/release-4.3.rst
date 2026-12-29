@@ -33,6 +33,8 @@ Cache policies
 * ``Cache::coordinationCapabilities()`` describes the effective atomic adapter
   and lock domain. Detailed latency, tier, resolver, and retention metrics are
   available through ``CacheOptions(detailedMetrics: true)``.
+* ``Cache::atomicExchange()`` exposes native compare-and-delete and
+  get-and-set for untagged values in standalone Redis and Valkey.
 * :doc:`counters` documents single-key operations on native Redis Cluster,
   bounded updates, conditional resets, and opt-in sliding expiration.
 

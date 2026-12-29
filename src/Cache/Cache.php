@@ -436,6 +436,16 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         return $this->atomicCapability ??= AtomicCache::fromAdapter($this->adapter, $this->options, $this->metrics);
     }
 
+    /**
+     * Value exchange is qualified on standalone Redis and Valkey pools.
+     */
+    public function atomicExchange(): ?AtomicCacheExchange
+    {
+        return $this->adapter instanceof Adapter\RedisCacheAdapter
+            ? new AtomicCacheExchange($this->adapter, $this->options, $this->metrics)
+            : null;
+    }
+
     #[\Override]
     public function authenticationStateLock(): ?LockProviderInterface
     {

@@ -224,6 +224,59 @@ test('Redis compareAndSet can refresh the TTL of the same untagged value', funct
         ->and($atomic->compareAndSet('missing', null, null, 90))->toBeFalse();
 });
 
+test('Redis exchange preserves strict values, expiration and deferred state', function () use (&$redisFixtureCache): void {
+    $exchange = $redisFixtureCache->atomicExchange() ?? throw new RuntimeException('Expected Redis exchange capability.');
+    expect(Cache::memory()->atomicExchange())->toBeNull()
+        ->and($exchange->getAndSet('exchange', null, 60, 'missing'))->toBe('missing')
+        ->and($exchange->compareAndDelete('exchange', false))->toBeFalse()
+        ->and($exchange->getAndSet('exchange', 'stored', 60, 'missing'))->toBeNull()
+        ->and($exchange->getAndSet('exchange', 'ignored', 0, 'skipped'))->toBe('skipped')
+        ->and($redisFixtureCache->saveDeferred($redisFixtureCache->getItem('exchange')->set('deferred')))->toBeTrue()
+        ->and($exchange->getAndSet('exchange', 'new', 60))->toBe('stored')
+        ->and($redisFixtureCache->commit())->toBeTrue()
+        ->and($redisFixtureCache->get('exchange'))->toBe('new')
+        ->and($exchange->compareAndDelete('exchange', 'old'))->toBeFalse()
+        ->and($exchange->compareAndDelete('exchange', 'new'))->toBeTrue()
+        ->and($exchange->compareAndDelete('exchange', 'new'))->toBeFalse()
+        ->and($redisFixtureCache->has('exchange'))->toBeFalse();
+});
+
+test('strict Redis exchange preserves rejected records and live tagged records', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('exchange-signed', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        failOpen: false,
+    ));
+    $exchange = $cache->atomicExchange() ?? throw new RuntimeException('Expected Redis exchange capability.');
+    $unsigned = (new \Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec())->encode('legacy', null);
+    expect($redisFixtureRedisClient->set('exchange-signed:d:legacy', $unsigned))->toBeTrue()
+        ->and(fn(): bool => $exchange->compareAndDelete('legacy', 'legacy'))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $exchange->getAndSet('legacy', 'new'))->toThrow(CacheBackendException::class)
+        ->and($redisFixtureRedisClient->get('exchange-signed:d:legacy'))->toBe($unsigned)
+        ->and($cache->setTagged('tagged', 'live', ['group']))->toBeTrue()
+        ->and($exchange->compareAndDelete('tagged', 'live'))->toBeFalse()
+        ->and(fn(): mixed => $exchange->getAndSet('tagged', 'new'))->toThrow(CacheBackendException::class)
+        ->and($cache->get('tagged'))->toBe('live');
+});
+
+test('Redis exchange detects a concurrent replacement and returns the actual previous value', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('exchange-race', client: $redisFixtureRedisClient, options: new CacheOptions(
+        allowObjects: true,
+        failOpen: false,
+    ));
+    $exchange = $cache->atomicExchange() ?? throw new RuntimeException('Expected Redis exchange capability.');
+    $pausing = new PausingArrayCacheValue(pauseOnRead: true);
+    expect($cache->set('record', $pausing))->toBeTrue();
+
+    $worker = new Fiber(fn(): mixed => $exchange->getAndSet('record', 'replacement'));
+    $worker->start();
+    expect($worker->isSuspended())->toBeTrue()
+        ->and($cache->set('record', 'concurrent'))->toBeTrue();
+    $worker->resume();
+
+    expect($worker->getReturn())->toBe('concurrent')
+        ->and($cache->get('record'))->toBe('replacement');
+});
+
 test('Redis compareAndSet does not claim atomic tag coordination', function () use (&$redisFixtureCache): void {
     $atomic = $redisFixtureCache->atomic() ?? throw new \RuntimeException('The test requires atomic cache capability.');
     $redisFixtureCache->setTagged('tagged', 'old', ['group'], 30);
