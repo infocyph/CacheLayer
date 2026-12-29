@@ -4,7 +4,7 @@
 Array Adapter (``memory``)
 ============================
 
-Factory: ``Cache::memory(string $namespace = 'default')``
+Factory: ``Cache::memory($namespace, $options, $maxEntries, $maxRetainedBytes, $maxTagGenerations, $nativeScalarReads)``
 
 In-process array-backed adapter for fast ephemeral caching.
 
@@ -23,6 +23,13 @@ Characteristics:
 
 The atomic capability is process-local only; it is not a distributed
 coordination mechanism.
+
+``Cache::memory('local', maxEntries: 128, nativeScalarReads: true)`` keeps
+untagged strings, integers, booleans, and null in memory after ordinary
+payload admission. Reads reuse those values and their expiration. The mode
+requires an entry limit. Tagged and structured values and caches with an
+integrity key or compression threshold use the encoded path. Use the encoded
+path when setting a retained-byte limit.
 
 Example:
 

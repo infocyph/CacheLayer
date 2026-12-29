@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Closure;
-use Infocyph\CacheLayer\Cache\CacheBatchResults;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
@@ -50,10 +49,12 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         string $namespace = 'default',
         private readonly ?int $maxEntries = null,
         private readonly ?int $maxRetainedBytes = null,
+        ?int $maxTagGenerations = null,
     ) {
-        if (min($maxEntries ?? 1, $maxRetainedBytes ?? 1) < 1) {
+        if (min($maxEntries ?? 1, $maxRetainedBytes ?? 1, $maxTagGenerations ?? 1) < 1) {
             throw new CacheInvalidArgumentException('WeakMap cache capacity limits must be positive or null.');
         }
+        $this->maxLocalTagGenerations = $maxTagGenerations;
         $this->ns = CacheInput::namespace($namespace);
         $this->bounded = $maxEntries !== null || $maxRetainedBytes !== null;
     }
@@ -385,15 +386,8 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     private function atomicItem(string $key): CacheItem
     {
         $item = $this->getItem($key);
-        $tags = $item->getTagGenerations();
-        if ($tags === [] || CacheBatchResults::tagSnapshotMatches(
-            $tags,
-            $this->getTagGenerations(array_map(strval(...), array_keys($tags))),
-        )) {
-            return $item;
-        }
 
-        return new CacheItem($this, $key);
+        return $this->localTagsAreCurrent($item->getTagGenerations()) ? $item : new CacheItem($this, $key);
     }
 
     private function discardObservedScalar(string $mapped, string $blob): bool

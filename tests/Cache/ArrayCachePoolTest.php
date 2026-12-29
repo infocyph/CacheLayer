@@ -15,6 +15,7 @@ use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Psr\Cache\CacheItemInterface;
+use ReflectionProperty;
 use RuntimeException;
 
 $arrayFixtureCache = Cache::nullStore();
@@ -243,6 +244,45 @@ test('bounded memory uses FIFO by last write for disposable entries', function (
         ->and($adapter->atomicCompareAndSet('kept', 1, $adapter->createItem('kept')->set(2)))->toBeFalse()
         ->and($adapter->atomicGetAndDelete('kept')->isHit())->toBeFalse()
         ->and($adapter->getItem('kept')->get())->toBe(1);
+});
+
+test('native scalar reads preserve cache admission, expiry, nulls and eviction', function (): void {
+    $cache = Cache::memory('native-array', new CacheOptions(maxPayloadBytes: 256), maxEntries: 3, nativeScalarReads: true);
+    expect($cache->atomic())->toBeNull()
+        ->and($cache->set('null', null))->toBeTrue()
+        ->and($cache->get('null', 'miss'))->toBeNull()
+        ->and($cache->set('string', 'value'))->toBeTrue()
+        ->and($cache->set('string', str_repeat('x', 256)))->toBeFalse()
+        ->and($cache->get('string'))->toBe('value')
+        ->and($cache->setTagged('tagged', 'old', ['group']))->toBeTrue()
+        ->and($cache->invalidateTag('group'))->toBeTrue()
+        ->and($cache->get('tagged', 'miss'))->toBe('miss')
+        ->and($cache->set('short', false, 1))->toBeTrue()
+        ->and($cache->get('short', 'miss'))->toBeFalse()
+        ->and($cache->get('null', 'miss'))->toBe('miss');
+
+    usleep(1_100_000);
+    expect($cache->get('short', 'miss'))->toBe('miss')
+        ->and($cache->get('string'))->toBe('value')
+        ->and(fn(): Cache => Cache::memory(nativeScalarReads: true))->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::memory(maxEntries: 3, maxRetainedBytes: 256, nativeScalarReads: true))
+        ->toThrow(CacheInvalidArgumentException::class);
+});
+
+test('native scalar reads retain the encoded representation for signed or compressed caches', function (): void {
+    $signed = new ArrayCacheAdapter('native-signed', maxEntries: 2, nativeScalarReads: true);
+    $compressed = new ArrayCacheAdapter('native-compressed', maxEntries: 2, nativeScalarReads: true);
+    $signedCache = new Cache($signed, options: new CacheOptions(integrityKey: random_bytes(32), failOpen: false));
+    $compressedCache = new Cache($compressed, options: new CacheOptions(compressionThreshold: 1));
+    $value = str_repeat('payload', 200);
+    $state = new ReflectionProperty(ArrayCacheAdapter::class, 'store');
+
+    expect($signedCache->set('value', $value))->toBeTrue()
+        ->and($compressedCache->set('value', $value))->toBeTrue()
+        ->and(array_values((array) $state->getValue($signed))[0] ?? null)->toStartWith('cl3-sig:')
+        ->and(array_values((array) $state->getValue($compressed))[0] ?? null)->toStartWith('cl2-gz:')
+        ->and($signedCache->get('value'))->toBe($value)
+        ->and($compressedCache->get('value'))->toBe($value);
 });
 
 test('bounded memory accounts for encoded bytes after writes, deletion and clear', function (): void {

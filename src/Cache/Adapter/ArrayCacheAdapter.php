@@ -30,10 +30,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
 
     private bool $codecCanYield = false;
 
-    /** @var array<int|string, string> */
-    private array $metadata = [];
-
-    /** @var array<string, string|FencedReservation> */
+    /** @var array<string, string|CacheRecord|FencedReservation> */
     private array $store = [];
 
     private int $storedBytes = 0;
@@ -45,13 +42,16 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         string $namespace = 'default',
         private readonly ?int $maxEntries = null,
         private readonly ?int $maxRetainedBytes = null,
-        private readonly ?int $maxTagGenerations = null,
+        ?int $maxTagGenerations = null,
+        private bool $nativeScalarReads = false,
     ) {
-        foreach ([$maxEntries, $maxRetainedBytes, $maxTagGenerations] as $limit) {
-            if ($limit !== null && $limit < 1) {
-                throw new CacheInvalidArgumentException('Array cache capacity limits must be positive or null.');
-            }
+        if ($nativeScalarReads && ($maxEntries === null || $maxRetainedBytes !== null)) {
+            throw new CacheInvalidArgumentException('Native scalar reads require an entry-only capacity budget.');
         }
+        if (min($maxEntries ?? 1, $maxRetainedBytes ?? 1, $maxTagGenerations ?? 1) < 1) {
+            throw new CacheInvalidArgumentException('Array cache capacity limits must be positive or null.');
+        }
+        $this->maxLocalTagGenerations = $maxTagGenerations;
         $this->ns = CacheInput::namespace($namespace);
         $this->evictsEntries = $maxEntries !== null || $maxRetainedBytes !== null;
     }
@@ -82,7 +82,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $blob = $this->encodeItem($replacement, $expiresAt);
         // A user-defined serialization callback can suspend or reenter the cache.
         if ($this->codecCanYield && (!$this->hasSameEntry($mapped, $observed)
-            || !$this->tagsAreCurrent($record->tags)
+            || !$this->localTagsAreCurrent($record->tags)
             || CachePayloadCodec::isExpired($record->expiresAt)
             || CachePayloadCodec::isExpired($expiresAt))) {
             return false;
@@ -169,7 +169,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     {
         $this->store = [];
         $this->storedBytes = 0;
-        $this->metadata = [];
+        $this->resetLocalMetadata();
         $this->clearDeferred();
 
         return true;
@@ -181,6 +181,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     {
         parent::configureOptions($options);
         $this->codecCanYield = $options->allowObjects || $options->allowClosures;
+        $this->nativeScalarReads = $this->nativeScalarReads
+            && $options->integrityKey === null && $options->compressionThreshold === null;
     }
 
     #[\Override]
@@ -231,26 +233,9 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
             }
         }
 
-        return new CacheItem($this, $key);
-    }
-
-    /**
-     * @param list<string> $tags
-     * @return array<int|string, string>
-     */
-    #[\Override]
-    public function getTagGenerations(array $tags): array
-    {
-        if (!$this->hasTagCapacity($tags)) {
-            return $this->readTagGenerations($tags);
-        }
-
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = $this->metadata[$tag] ??= self::newGeneration();
-        }
-
-        return $generations;
+        return $blob instanceof CacheRecord
+            ? $this->readNativeScalar($key, $mapped, $blob)
+            : new CacheItem($this, $key);
     }
 
     /**
@@ -300,7 +285,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         if ($this->ownsFencedReservation($mapped, $reservation)
             && !CachePayloadCodec::isExpired($expiresAt)
             && !$this->hasLiveDeferred($item->getKey())
-            && $this->tagsAreCurrent($reservation['tags'])) {
+            && $this->localTagsAreCurrent($reservation['tags'])) {
             $this->store[$mapped] = $blob;
         }
     }
@@ -312,7 +297,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     #[\Override]
     public function readTagGenerations(array $tags): array
     {
-        return array_intersect_key($this->metadata, array_fill_keys($tags, true));
+        return $this->readLocalTagGenerations($tags);
     }
 
     /**
@@ -364,21 +349,6 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $reservation;
     }
 
-    /** @param list<string> $tags */
-    #[\Override]
-    public function rotateTagGenerations(array $tags): bool
-    {
-        if (!$this->hasTagCapacity($tags)) {
-            return false;
-        }
-
-        foreach ($tags as $tag) {
-            $this->metadata[$tag] = self::newGeneration();
-        }
-
-        return true;
-    }
-
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \InvalidArgumentException
@@ -418,19 +388,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     #[\Override]
     public function storeTagGenerations(array $generations): bool
     {
-        if (!$this->hasTagCapacity(array_keys($generations))) {
-            return false;
-        }
-
-        foreach ($generations as $tag => $generation) {
-            $tag = (string) $tag;
-            if (!self::isGeneration($generation)) {
-                return false;
-            }
-            $this->metadata[$tag] = strtolower($generation);
-        }
-
-        return true;
+        return $this->storeLocalTagGenerations($generations);
     }
 
     #[\Override]
@@ -463,7 +421,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         if ($this->codecCanYield && !$this->hasSameEntry($mapped, $blob)) {
             return null;
         }
-        if (!$record instanceof CacheRecord || !$this->tagsAreCurrent($record->tags)) {
+        if (!$record instanceof CacheRecord || !$this->localTagsAreCurrent($record->tags)) {
             unset($this->store[$mapped]);
 
             return null;
@@ -472,18 +430,10 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $record;
     }
 
-    /** @param string|FencedReservation|null $expected */
-    private function hasSameEntry(string $mapped, string|array|null $expected): bool
+    /** @param string|CacheRecord|FencedReservation|null $expected */
+    private function hasSameEntry(string $mapped, string|CacheRecord|array|null $expected): bool
     {
         return ($this->store[$mapped] ?? null) === $expected;
-    }
-
-    /** @param list<int|string> $tags */
-    private function hasTagCapacity(array $tags): bool
-    {
-        return $this->maxTagGenerations === null
-            || count(array_diff_key(array_fill_keys($tags, true), $this->metadata))
-                <= $this->maxTagGenerations - count($this->metadata);
     }
 
     private function map(string $key): string
@@ -517,11 +467,27 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
 
         $blob = $this->encodeItem($item, $expiration['expiresAt']);
         if ($this->evictsEntries) {
-            return $this->storeBounded($mapped, $blob);
+            $native = $this->nativeScalarReads ? $this->retainableScalar($item, $expiration['expiresAt']) : null;
+
+            return $this->storeBounded($mapped, $native ?? $blob);
         }
         $this->store[$mapped] = $blob;
 
         return true;
+    }
+
+    /**
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
+    private function readNativeScalar(string $key, string $mapped, CacheRecord $record): CacheItem
+    {
+        if (!CachePayloadCodec::isExpired($record->expiresAt)) {
+            return $this->genericItemFromRecord($key, $record);
+        }
+        $this->removeRecord($mapped);
+
+        return new CacheItem($this, $key);
     }
 
     private function removeRecord(string $mapped): void
@@ -532,9 +498,21 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         unset($this->store[$mapped]);
     }
 
-    private function storeBounded(string $mapped, string $blob): bool
+    private function retainableScalar(CacheItemInterface $item, ?int $expiresAt): ?CacheRecord
     {
-        $bytes = strlen($blob);
+        if (!$item instanceof CacheItem || $item->getTagGenerations() !== []) {
+            return null;
+        }
+        $value = $item->get();
+
+        return is_int($value) || is_string($value) || is_bool($value) || $value === null
+            ? new CacheRecord($value, $expiresAt)
+            : null;
+    }
+
+    private function storeBounded(string $mapped, string|CacheRecord $blob): bool
+    {
+        $bytes = is_string($blob) ? strlen($blob) : 0;
         if ($this->maxRetainedBytes !== null && $bytes > $this->maxRetainedBytes) {
             return false;
         }
@@ -553,19 +531,6 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         $this->store[$mapped] = $blob;
         if ($this->maxRetainedBytes !== null) {
             $this->storedBytes += $bytes;
-        }
-
-        return true;
-    }
-
-    /** @param array<int|string, string> $tags */
-    private function tagsAreCurrent(array $tags): bool
-    {
-        foreach ($tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($this->metadata[$tag] ?? null) !== $generation) {
-                return false;
-            }
         }
 
         return true;

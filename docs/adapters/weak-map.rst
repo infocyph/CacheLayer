@@ -4,7 +4,7 @@
 WeakMap Adapter (``weakMap``)
 ===============================
 
-Factory: ``Cache::weakMap($namespace, $options, $maxEntries, $maxRetainedBytes)``
+Factory: ``Cache::weakMap($namespace, $options, $maxEntries, $maxRetainedBytes, $maxTagGenerations)``
 
 Hybrid in-process adapter:
 
@@ -25,6 +25,11 @@ The optional ``maxEntries`` counts encoded entries and weak references.
 the objects held by the caller. At capacity the cache refuses an insertion or
 replacement that would exceed the limit. Admission can reclaim collected or
 expired entries in bounded batches. Both limits default to ``null``.
+
+Use ``maxTagGenerations`` to bound process-local tag metadata separately.
+Existing tags remain readable and invalidatable at capacity. Operations that
+need new tags fail without evicting an existing generation. Clearing the
+cache releases the tag metadata.
 
 Use this adapter for disposable object lifecycle-aware caching. CacheLayer
 reports it as non-authoritative because a weak value can disappear when its

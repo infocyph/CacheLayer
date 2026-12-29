@@ -146,6 +146,23 @@ test('weak map storage does not advertise authentication authority', function ()
         ->and($cache->authenticationStateLock())->toBeNull();
 });
 
+test('weak map tag capacity rejects new metadata and preserves existing generations', function (): void {
+    $cache = Cache::weakMap('bounded-weak-tags', maxTagGenerations: 1);
+    $atomic = $cache->atomic() ?? throw new \RuntimeException('Expected weak map atomic capability.');
+
+    expect($cache->setTagged('value', 'live', ['known']))->toBeTrue()
+        ->and($cache->setTagged('overflow', 'unused', ['other']))->toBeFalse()
+        ->and($cache->invalidateTags(['known', 'other']))->toBeFalse()
+        ->and($cache->get('value'))->toBe('live')
+        ->and($atomic->setIfAbsent('value', 'replacement'))->toBeFalse()
+        ->and($cache->invalidateTag('known'))->toBeTrue()
+        ->and($atomic->setIfAbsent('value', 'replacement'))->toBeTrue()
+        ->and($cache->get('value'))->toBe('replacement')
+        ->and($cache->clear())->toBeTrue()
+        ->and($cache->setTagged('other', 'new', ['other']))->toBeTrue()
+        ->and(fn(): Cache => Cache::weakMap(maxTagGenerations: 0))->toThrow(\Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException::class);
+});
+
 test('weak map capacity preserves replacements and reclaims collected and expired entries', function (): void {
     $cache = Cache::weakMap('bounded-weak', new CacheOptions(allowObjects: true), maxEntries: 2);
     $object = new stdClass();

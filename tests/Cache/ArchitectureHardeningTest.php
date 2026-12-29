@@ -268,7 +268,7 @@ test('missing tag metadata cannot resurrect a tagged record', function () {
     $cache = new Cache($adapter);
     $cache->setTagged('record', 'stale', ['products']);
 
-    $metadata = new \ReflectionProperty($adapter, 'metadata');
+    $metadata = new \ReflectionProperty(AbstractCacheAdapter::class, 'localMetadata');
     $metadata->setValue($adapter, []);
 
     expect($cache->get('record'))->toBeNull();

@@ -18,6 +18,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 {
     use DeferredCacheWrites;
 
+    protected ?int $maxLocalTagGenerations = null;
+
     protected bool $requiresValidRecords = false;
 
     private ?CachePayloadCodec $codec = null;
@@ -140,6 +142,10 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     #[\Override]
     public function getTagGenerations(array $tags): array
     {
+        if (!$this->hasLocalTagCapacity($tags)) {
+            return $this->readLocalTagGenerations($tags);
+        }
+
         $generations = [];
         foreach ($tags as $tag) {
             $generations[$tag] = $this->localMetadata[$tag] ??= self::newGeneration();
@@ -169,6 +175,10 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
+        if (!$this->hasLocalTagCapacity($tags)) {
+            return false;
+        }
+
         foreach ($tags as $tag) {
             $this->localMetadata[$tag] = self::newGeneration();
         }
@@ -320,6 +330,19 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return $this->deferredRead($key) ?? new CacheItem($this, $key);
     }
 
+    /** @param array<int|string, string> $tags */
+    protected function localTagsAreCurrent(array $tags): bool
+    {
+        foreach ($tags as $tag => $generation) {
+            $tag = (string) $tag;
+            if (($this->localMetadata[$tag] ?? null) !== $generation) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     protected function options(): CacheOptions
     {
         return $this->options ??= new CacheOptions();
@@ -328,6 +351,15 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     protected function ownsItem(CacheItemInterface $item): bool
     {
         return $item instanceof CacheItem && $item->belongsTo($this);
+    }
+
+    /**
+     * @param list<string> $tags
+     * @return array<int|string, string>
+     */
+    protected function readLocalTagGenerations(array $tags): array
+    {
+        return array_intersect_key($this->localMetadata, array_fill_keys($tags, true));
     }
 
     protected function resetLocalMetadata(): void
@@ -351,6 +383,24 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
 
         return $writer($item, $expiration);
+    }
+
+    /** @param array<int|string, string> $generations */
+    protected function storeLocalTagGenerations(array $generations): bool
+    {
+        if (!$this->hasLocalTagCapacity(array_keys($generations))) {
+            return false;
+        }
+
+        foreach ($generations as $tag => $generation) {
+            $tag = (string) $tag;
+            if (!self::isGeneration($generation)) {
+                return false;
+            }
+            $this->localMetadata[$tag] = strtolower($generation);
+        }
+
+        return true;
     }
 
     /**
@@ -427,6 +477,14 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
 
         return $this->genericItemFromRecord($key, $record);
+    }
+
+    /** @param list<int|string> $tags */
+    private function hasLocalTagCapacity(array $tags): bool
+    {
+        return $this->maxLocalTagGenerations === null
+            || count(array_diff_key(array_fill_keys($tags, true), $this->localMetadata))
+                <= $this->maxLocalTagGenerations - count($this->localMetadata);
     }
 
     private function payloadCodec(): CachePayloadCodec
