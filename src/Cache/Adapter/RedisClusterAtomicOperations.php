@@ -4,10 +4,20 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
+use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use Infocyph\CacheLayer\Support\RedisValueGuard;
 use Psr\Cache\CacheItemInterface;
+use RedisCluster;
 
-/** @internal Redis Cluster atomic protocol kept separate from normal cache mechanics. */
+/**
+ * @internal Redis Cluster atomic protocol kept separate from normal cache mechanics.
+ * @phpstan-import-type FencedReservation from ArrayCacheAdapter
+ * @psalm-import-type FencedReservation from ArrayCacheAdapter
+ */
 trait RedisClusterAtomicOperations
 {
     private const string ATOMIC_COMPARE_AND_SET_SCRIPT = <<<'LUA'
@@ -61,6 +71,27 @@ end
 return 1
 LUA;
 
+    private const int GENERATION_BYTES = 32;
+
+    private const string RESOLVER_GENERATION_TAG = "\0resolver-generation";
+
+    private int $activeFences = 0;
+
+    /**
+     * @internal
+     * @param list<string> $tags
+     * @throws CacheInvalidArgumentException
+     */
+    public function assertFencedTags(string $key, array $tags): void
+    {
+        $bucket = $this->bucket($key);
+        foreach ($tags as $tag) {
+            if ($this->bucket($tag) !== $bucket) {
+                throw new CacheInvalidArgumentException('Fenced Redis Cluster tags must share the key bucket.');
+            }
+        }
+    }
+
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \InvalidArgumentException
@@ -71,6 +102,7 @@ LUA;
         mixed $expected,
         CacheItemInterface $replacement,
     ): bool {
+        $this->assertAtomicMode();
         if (!$this->supportsItem($replacement)) {
             return false;
         }
@@ -83,7 +115,7 @@ LUA;
         if (!is_string($state['existing'])) {
             return false;
         }
-        $record = $this->decodeRecordFromBlob($state['existing'], $key);
+        $record = $this->decodeStateRecord($state['existing'], $key);
         if (!$record instanceof CacheRecord
             || $record->namespaceGeneration !== $state['generation']
             || $record->tags !== []
@@ -92,6 +124,7 @@ LUA;
         }
 
         $blob = $this->encodeItem($replacement, $expiration['expiresAt'], $state['generation']);
+        $this->assertAtomicMode();
         $result = $this->call(
             'eval',
             self::ATOMIC_COMPARE_AND_SET_SCRIPT,
@@ -119,7 +152,12 @@ LUA;
      */
     public function atomicGetAndDelete(string $key): CacheItemInterface
     {
+        $this->assertAtomicMode();
         $this->discardDeferredKey($key);
+
+        if ($this->requiresValidRecords) {
+            return $this->consumeVerified($key);
+        }
 
         $bucket = $this->bucket($key);
         $result = $this->call(
@@ -155,6 +193,7 @@ LUA;
      */
     public function atomicSetIfAbsent(CacheItemInterface $item): bool
     {
+        $this->assertAtomicMode();
         if (!$this->supportsItem($item)) {
             return false;
         }
@@ -174,7 +213,112 @@ LUA;
     }
 
     /**
-     * @return array{bucket:int,generationKey:string,dataKey:string,generation:string,existing:mixed}
+     * @internal
+     * @phpstan-param FencedReservation $reservation
+     * @psalm-param FencedReservation $reservation
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    public function publishFenced(CacheItem $item, array $reservation): void
+    {
+        $generation = substr($reservation['owner'], 0, self::GENERATION_BYTES);
+        $owner = substr($reservation['owner'], self::GENERATION_BYTES);
+        $deadline = $item->expirationTimestamp();
+        $blob = $this->encodeItem($item, $deadline, $generation);
+        $ttl = $deadline === null ? null : CacheInput::relativeTtl($deadline, time());
+        if ($ttl !== null && $ttl <= 0) {
+            return;
+        }
+
+        $this->assertFencedOptions();
+        $this->replaceFenced($item->getKey(), $owner, $blob, $ttl ?? 0, 'EX', $generation, $reservation['tags']);
+    }
+
+    /**
+     * @internal
+     * @phpstan-param FencedReservation $reservation
+     * @psalm-param FencedReservation $reservation
+     * @throws CacheInvalidArgumentException
+     * @throws \RuntimeException
+     */
+    public function releaseFenced(string $key, array $reservation): void
+    {
+        try {
+            $this->assertFencedOptions();
+            RedisValueGuard::conditionalResult($this->call(
+                'eval',
+                RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
+                [$this->mapData($key), substr($reservation['owner'], self::GENERATION_BYTES)],
+                1,
+            ));
+        } finally {
+            --$this->activeFences;
+        }
+    }
+
+    /**
+     * @internal
+     * @param list<string> $tags
+     * @phpstan-return FencedReservation
+     * @psalm-return FencedReservation
+     * @throws \RuntimeException
+     * @throws \InvalidArgumentException
+     */
+    public function reserveFenced(string $key, array $tags): array
+    {
+        $this->assertFencedOptions();
+        $this->assertFencedTags($key, $tags);
+        if ($this->activeFences >= 128) {
+            throw new CacheBackendException('The Redis Cluster cache reached its active resolver limit.');
+        }
+        $state = $this->atomicReadState($key);
+        $previous = AdapterValueNormalizer::nullableString($state['existing']);
+        $record = $previous === null ? null : $this->decodeStateRecord($previous, $key);
+        $generation = $state['generation'];
+        if ($record !== null && (($record->tags[self::RESOLVER_GENERATION_TAG] ?? null) === $generation
+            || ($record->namespaceGeneration === $generation && $this->tagSnapshotIsCurrent($record->tags)))) {
+            throw new CacheBackendException('A cache resolver cannot reserve publication for this key.');
+        }
+
+        $lease = $this->options()->rememberLockLeaseSeconds;
+        $generations = $this->getTagGenerations($tags);
+        $marker = new CacheItem($this, $key)->setTagGenerations([self::RESOLVER_GENERATION_TAG => $generation]);
+        $owner = $this->encodeItem($marker, null, self::newGeneration());
+        $this->assertFencedOptions();
+        if (!$this->replaceFenced($key, $previous, $owner, RedisValueGuard::leaseMilliseconds($lease), 'PX', $generation, $generations)) {
+            throw new CacheBackendException('A cache resolver cannot reserve publication for this key.');
+        }
+        ++$this->activeFences;
+
+        return ['owner' => $generation . $owner, 'deadline' => microtime(true) + $lease, 'tags' => $generations];
+    }
+
+    /** @internal */
+    public function supportsFencedResolution(): bool
+    {
+        return $this->cluster instanceof RedisCluster
+            && RedisValueGuard::usesImmediateRawCommands($this->cluster)
+            && $this->cluster->getOption(RedisCluster::OPT_SLAVE_FAILOVER) === RedisCluster::FAILOVER_NONE;
+    }
+
+    /** @throws \RuntimeException */
+    private function assertAtomicMode(): void
+    {
+        if ($this->cluster instanceof RedisCluster) {
+            RedisValueGuard::assertImmediateCommands($this->cluster);
+        }
+    }
+
+    /** @throws CacheInvalidArgumentException */
+    private function assertFencedOptions(): void
+    {
+        if (!$this->supportsFencedResolution()) {
+            throw new CacheInvalidArgumentException('Fenced Redis Cluster resolution requires an idle raw client reading primaries.');
+        }
+    }
+
+    /**
+     * @return array{generationKey:string,dataKey:string,generation:string,existing:mixed}
      * @throws \RuntimeException
      */
     private function atomicReadState(string $key): array
@@ -182,10 +326,9 @@ LUA;
         $bucket = $this->bucket($key);
         $generationKey = $this->generationKey($bucket);
         $dataKey = $this->mapData($key);
-        $values = $this->readBatch([$generationKey, $dataKey]);
+        $values = $this->readBatch([$generationKey, $dataKey], atomic: true);
 
         return [
-            'bucket' => $bucket,
             'generationKey' => $generationKey,
             'dataKey' => $dataKey,
             'generation' => $this->namespaceGeneration($bucket, $values[0] ?? null),
@@ -204,7 +347,7 @@ LUA;
         $replaceStale = false;
         $expectedExisting = '';
         if (is_string($state['existing'])) {
-            $record = $this->decodeRecordFromBlob($state['existing'], $item->getKey());
+            $record = $this->decodeStateRecord($state['existing'], $item->getKey());
             if ($record instanceof CacheRecord
                 && $record->namespaceGeneration === $state['generation']
                 && $this->tagSnapshotIsCurrent($record->tags)) {
@@ -215,6 +358,7 @@ LUA;
         }
 
         $blob = $this->encodeItem($item, $expiration['expiresAt'], $state['generation']);
+        $this->assertAtomicMode();
         $result = $this->call(
             'eval',
             self::ATOMIC_SET_IF_ABSENT_SCRIPT,
@@ -235,5 +379,62 @@ LUA;
         }
 
         return $result;
+    }
+
+    /**
+     * @throws CacheInvalidArgumentException
+     * @throws \RuntimeException
+     */
+    private function consumeVerified(string $key): CacheItem
+    {
+        $state = $this->atomicReadState($key);
+        $blob = AdapterValueNormalizer::nullableString($state['existing']);
+        $record = $blob === null ? null : $this->decodeStateRecord($blob, $key);
+        if ($record === null) {
+            return $this->genericMiss($key);
+        }
+
+        $generation = $state['generation'];
+        $tags = $record->tags;
+        $reserved = ($tags[self::RESOLVER_GENERATION_TAG] ?? null) === $generation;
+        if (!$reserved && $record->namespaceGeneration !== $generation) {
+            return $this->genericMiss($key);
+        }
+
+        $this->assertAtomicMode();
+        $deleted = RedisValueGuard::conditionalDeletionResult($this->call(
+            'eval',
+            RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
+            [$state['dataKey'], $state['generationKey'], $blob, $state['generation']],
+            2,
+        ));
+        if ($deleted === false) {
+            throw new \RuntimeException('The Redis Cluster cache record changed during atomic consumption.');
+        }
+
+        return $deleted === true && !$reserved && $this->tagSnapshotIsCurrent($tags)
+            ? $this->genericItemFromRecord($key, $record)
+            : $this->genericMiss($key);
+    }
+
+    /**
+     * @param array<int|string, string> $tags
+     * @throws \RuntimeException
+     */
+    private function replaceFenced(string $key, ?string $previous, string $blob, int $ttl, string $unit, string $generation, array $tags): bool
+    {
+        $bucket = $this->bucket($key);
+        $prefix = $this->prefix($bucket);
+        $generations = [$this->generationKey($bucket) => $generation];
+        foreach ($tags as $tag => $stamp) {
+            $generations[$prefix . ':m:tag:' . $tag] = $stamp;
+        }
+
+        return RedisValueGuard::conditionalResult($this->call(
+            'eval',
+            RedisValueGuard::FENCED_REPLACE_SCRIPT,
+            RedisValueGuard::fencedReplaceArguments($prefix . ':d:' . $key, $previous, $blob, $ttl, $unit, $generations),
+            count($generations) + 1,
+        ));
     }
 }

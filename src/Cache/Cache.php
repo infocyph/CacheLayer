@@ -135,9 +135,10 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         ?int $maxRetainedBytes = null,
         ?int $maxTagGenerations = null,
         bool $nativeScalarReads = false,
+        bool $lru = false,
     ): self {
         return new self(
-            new Adapter\ArrayCacheAdapter($namespace, $maxEntries, $maxRetainedBytes, $maxTagGenerations, $nativeScalarReads),
+            new Adapter\ArrayCacheAdapter($namespace, $maxEntries, $maxRetainedBytes, $maxTagGenerations, $nativeScalarReads, $lru),
             new FileLockProvider(),
             options: $options,
             namespace: $namespace,

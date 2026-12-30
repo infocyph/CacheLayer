@@ -36,24 +36,6 @@ end
 return 1
 LUA;
 
-    private const string FENCED_REPLACE_SCRIPT = <<<'LUA'
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then
-    return 0
-end
-for i = 2, #KEYS do
-    local generation = redis.call('GET', KEYS[i])
-    if not generation or string.lower(generation) ~= ARGV[i + 3] then
-        return 0
-    end
-end
-if tonumber(ARGV[3]) > 0 then
-    redis.call('SET', KEYS[1], ARGV[2], ARGV[4], ARGV[3])
-else
-    redis.call('SET', KEYS[1], ARGV[2])
-end
-return 1
-LUA;
-
     private const string GET_AND_DELETE_SCRIPT = <<<'LUA'
 local value = redis.call('GET', KEYS[1])
 if not value then
@@ -301,10 +283,7 @@ LUA;
     {
         $this->assertFencedOptions();
         $lease = $this->options()->rememberLockLeaseSeconds;
-        $milliseconds = ceil($lease * 1_000.0);
-        if ($milliseconds > (float) (PHP_INT_MAX >> 1)) {
-            throw new CacheInvalidArgumentException('The Redis resolver lease exceeds the supported duration.');
-        }
+        $milliseconds = RedisValueGuard::leaseMilliseconds($lease);
 
         $mapped = $this->map($key);
         $previous = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
@@ -320,8 +299,8 @@ LUA;
         $generations = $this->getTagGenerations($tags);
         $owner = $this->encodeItem($this->createItem($key), null, self::newGeneration());
         $published = $previous === null
-            ? RedisValueGuard::setNx($this->redis, $mapped, $owner, ['nx', 'px' => (int) $milliseconds])
-            : $this->replaceFenced($mapped, $previous, $owner, (int) $milliseconds, 'PX', []);
+            ? RedisValueGuard::setNx($this->redis, $mapped, $owner, ['nx', 'px' => $milliseconds])
+            : $this->replaceFenced($mapped, $previous, $owner, $milliseconds, 'PX', []);
         if (!$published) {
             throw new CacheBackendException('A cache resolver cannot reserve publication for this key.');
         }
@@ -333,10 +312,7 @@ LUA;
     /** @internal */
     public function supportsFencedResolution(): bool
     {
-        return $this->redis->getMode() === Redis::ATOMIC
-            && $this->redis->getOption(Redis::OPT_SERIALIZER) === Redis::SERIALIZER_NONE
-            && $this->redis->getOption(Redis::OPT_COMPRESSION) === Redis::COMPRESSION_NONE
-            && in_array($this->redis->getOption(Redis::OPT_PREFIX), ['', null], true);
+        return RedisValueGuard::usesImmediateRawCommands($this->redis);
     }
 
     /** @throws CacheInvalidArgumentException */
@@ -388,12 +364,15 @@ LUA;
      */
     private function replaceFenced(string $key, string $previous, string $blob, int $ttl, string $unit, array $tags): bool
     {
-        $tagKeys = array_map(fn(int|string $tag): string => $this->mapTag((string) $tag), array_keys($tags));
+        $generations = [];
+        foreach ($tags as $tag => $generation) {
+            $generations[$this->mapTag((string) $tag)] = $generation;
+        }
 
         return RedisValueGuard::conditionalResult($this->evaluateScript(
-            self::FENCED_REPLACE_SCRIPT,
-            [$key, ...$tagKeys, $previous, $blob, (string) $ttl, $unit, ...array_values($tags)],
-            count($tagKeys) + 1,
+            RedisValueGuard::FENCED_REPLACE_SCRIPT,
+            RedisValueGuard::fencedReplaceArguments($key, $previous, $blob, $ttl, $unit, $generations),
+            count($generations) + 1,
         ));
     }
 

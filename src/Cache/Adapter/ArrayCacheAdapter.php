@@ -20,32 +20,29 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
 {
     private const int MAX_ACTIVE_RESOLVERS = 128;
 
-    private readonly bool $evictsEntries;
+    private readonly ?BoundedArrayStore $boundedStore;
 
     private readonly string $ns;
 
     private int $activeResolvers = 0;
 
-    private int $capacityEvictions = 0;
-
     private bool $codecCanYield = false;
 
     private bool $nativeScalarEncodingOptional = false;
 
-    /** @var array<string, string|CacheRecord|FencedReservation> */
+    /** @var array<string, string|FencedReservation> */
     private array $store = [];
-
-    private int $storedBytes = 0;
 
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     public function __construct(
         string $namespace = 'default',
-        private readonly ?int $maxEntries = null,
-        private readonly ?int $maxRetainedBytes = null,
+        ?int $maxEntries = null,
+        ?int $maxRetainedBytes = null,
         ?int $maxTagGenerations = null,
         private bool $nativeScalarReads = false,
+        private readonly bool $lru = false,
     ) {
         if ($nativeScalarReads && ($maxEntries === null || $maxRetainedBytes !== null)) {
             throw new CacheInvalidArgumentException('Native scalar reads require an entry-only capacity budget.');
@@ -55,7 +52,12 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
         $this->maxLocalTagGenerations = $maxTagGenerations;
         $this->ns = CacheInput::namespace($namespace);
-        $this->evictsEntries = $maxEntries !== null || $maxRetainedBytes !== null;
+        $this->boundedStore = $maxEntries === null && $maxRetainedBytes === null
+            ? null
+            : new BoundedArrayStore($maxEntries, $maxRetainedBytes);
+        if ($lru && $this->boundedStore === null) {
+            throw new CacheInvalidArgumentException('LRU requires an entry or encoded-byte capacity limit.');
+        }
     }
 
     /**
@@ -158,19 +160,14 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
      */
     public function capacityMetrics(): array
     {
-        $metrics = ['retained_entries' => count($this->store), 'capacity_evictions' => $this->capacityEvictions];
-        if ($this->maxRetainedBytes !== null) {
-            $metrics['retained_encoded_bytes'] = $this->storedBytes;
-        }
-
-        return $metrics;
+        return $this->boundedStore?->metrics() ?? ['retained_entries' => count($this->store), 'capacity_evictions' => 0];
     }
 
     #[\Override]
     public function clear(): bool
     {
         $this->store = [];
-        $this->storedBytes = 0;
+        $this->boundedStore?->clear();
         $this->resetLocalMetadata();
         $this->clearDeferred();
 
@@ -225,48 +222,27 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
 
         $mapped = $this->map($key);
-        $blob = $this->store[$mapped] ?? null;
+        $blob = $this->boundedStore?->get($mapped) ?? ($this->store[$mapped] ?? null);
+        if ($blob instanceof CacheRecord) {
+            return $this->readNativeScalar($key, $mapped, $blob);
+        }
         if (is_string($blob)) {
             $record = $this->decodeStateRecord($blob, $key);
             if ($record instanceof CacheRecord) {
+                if ($this->lru) {
+                    $this->boundedStore?->touch($mapped, $blob);
+                }
+
                 return $this->genericItemFromRecord($key, $record);
             }
-            if (!$this->codecCanYield || $this->hasSameEntry($mapped, $blob)) {
-                $this->removeRecord($mapped);
+            if ($this->boundedStore !== null) {
+                $this->boundedStore->removeIfUnchanged($mapped, $blob);
+            } elseif (!$this->codecCanYield || $this->hasSameEntry($mapped, $blob)) {
+                unset($this->store[$mapped]);
             }
         }
 
-        return $blob instanceof CacheRecord
-            ? $this->readNativeScalar($key, $mapped, $blob)
-            : new CacheItem($this, $key);
-    }
-
-    /**
-     * @throws CacheBackendException
-     * @throws CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
-     * @param array $keys The keys argument.
-     * @phpstan-param list<string> $keys
-     * @phpstan-return array<string, CacheItem>
-     * @throws CacheBackendException
-     * @throws \Psr\Cache\InvalidArgumentException
-     */
-    #[\Override]
-    public function multiFetch(array $keys): array
-    {
-        $items = [];
-        foreach ($keys as $key) {
-            $items[$key] = $this->getItem($key);
-        }
-
-        return $items;
+        return new CacheItem($this, $key);
     }
 
     /**
@@ -325,7 +301,7 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
      */
     public function reserveFenced(string $key, array $tags): array
     {
-        if ($this->evictsEntries) {
+        if ($this->boundedStore !== null) {
             throw new CacheInvalidArgumentException('Fenced resolution requires an array cache without entry eviction.');
         }
         $mapped = $this->map($key);
@@ -397,14 +373,13 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
     #[\Override]
     public function supportsAtomicCache(): bool
     {
-        return !$this->evictsEntries;
+        return $this->boundedStore === null;
     }
 
-    /** @param string|CacheRecord|FencedReservation|null $entry */
-    private static function entryIdentity(string|CacheRecord|array|null $entry): string
+    /** @param string|FencedReservation|null $entry */
+    private static function entryIdentity(string|array|null $entry): string
     {
         return match (true) {
-            $entry instanceof CacheRecord => (string) spl_object_id($entry),
             is_array($entry) => serialize($entry),
             default => (string) $entry,
         };
@@ -443,8 +418,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return $record;
     }
 
-    /** @param string|CacheRecord|FencedReservation|null $expected */
-    private function hasSameEntry(string $mapped, string|CacheRecord|array|null $expected): bool
+    /** @param string|FencedReservation|null $expected */
+    private function hasSameEntry(string $mapped, string|array|null $expected): bool
     {
         $current = $this->store[$mapped] ?? null;
 
@@ -482,8 +457,8 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         }
 
         $expiresAt = $expiration['expiresAt'];
-        if ($this->evictsEntries) {
-            return $this->storeBounded($mapped, $this->prepareBoundedRecord($item, $expiresAt));
+        if ($this->boundedStore !== null) {
+            return $this->boundedStore->save($mapped, $this->prepareBoundedRecord($item, $expiresAt), $expiresAt);
         }
         $this->store[$mapped] = $this->encodeItem($item, $expiresAt);
 
@@ -514,20 +489,22 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
      */
     private function readNativeScalar(string $key, string $mapped, CacheRecord $record): CacheItem
     {
-        if (!CachePayloadCodec::isExpired($record->expiresAt)) {
-            return $this->genericItemFromRecord($key, $record);
-        }
-        $this->removeRecord($mapped);
+        if (CachePayloadCodec::isExpired($record->expiresAt)) {
+            $this->boundedStore?->remove($mapped);
 
-        return new CacheItem($this, $key);
+            return new CacheItem($this, $key);
+        }
+        if ($this->lru) {
+            $this->boundedStore?->touch($mapped, $record);
+        }
+
+        return $this->genericItemFromRecord($key, $record);
     }
 
     private function removeRecord(string $mapped): void
     {
-        if ($this->maxRetainedBytes !== null && is_string($blob = $this->store[$mapped] ?? null)) {
-            $this->storedBytes -= strlen($blob);
-        }
         unset($this->store[$mapped]);
+        $this->boundedStore?->remove($mapped);
     }
 
     private function retainableScalar(mixed $value, ?int $expiresAt): ?CacheRecord
@@ -535,31 +512,5 @@ final class ArrayCacheAdapter extends AbstractCacheAdapter implements Conditiona
         return is_int($value) || is_string($value) || is_bool($value) || $value === null
             ? new CacheRecord($value, $expiresAt)
             : null;
-    }
-
-    private function storeBounded(string $mapped, string|CacheRecord $blob): bool
-    {
-        $bytes = is_string($blob) ? strlen($blob) : 0;
-        if ($this->maxRetainedBytes !== null && $bytes > $this->maxRetainedBytes) {
-            return false;
-        }
-
-        $this->removeRecord($mapped);
-        while (($this->maxEntries !== null && count($this->store) >= $this->maxEntries)
-            || ($this->maxRetainedBytes !== null && $bytes > $this->maxRetainedBytes - $this->storedBytes)) {
-            $oldest = array_key_first($this->store);
-            if ($oldest === null) {
-                return false;
-            }
-            $this->removeRecord($oldest);
-            ++$this->capacityEvictions;
-        }
-
-        $this->store[$mapped] = $blob;
-        if ($this->maxRetainedBytes !== null) {
-            $this->storedBytes += $bytes;
-        }
-
-        return true;
     }
 }

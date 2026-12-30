@@ -43,13 +43,6 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
     }
 
-    /**
-     * @param list<string> $keys
-     * @return array<string, CacheItem>
-     */
-    #[\Override]
-    abstract public function multiFetch(array $keys): array;
-
     /** @param array<string, CacheItemInterface> $items */
     #[\Override]
     abstract public function saveItems(array $items): bool;
@@ -113,9 +106,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     /**
      * @param array<array-key, string> $keys
-     * @return array<string, CacheItem>
-     * @throws CacheBackendException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @return array<string, CacheItemInterface>
+     * @throws Throwable
      */
     #[\Override]
     public function getItems(array $keys = []): array
@@ -154,6 +146,18 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return $generations;
     }
 
+    /**
+     * @throws CacheBackendException
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \RuntimeException
+     * @throws Throwable
+     */
+    #[\Override]
+    public function hasItem(string $key): bool
+    {
+        return $this->getItem($key)->isHit();
+    }
+
     #[\Override]
     public function internalPersist(CacheItemInterface $item): bool
     {
@@ -169,6 +173,22 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     public function internalQueue(CacheItemInterface $item): bool
     {
         return $this->saveDeferred($item);
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<string, CacheItemInterface>
+     * @throws Throwable
+     */
+    #[\Override]
+    public function multiFetch(array $keys): array
+    {
+        $items = [];
+        foreach ($keys as $key) {
+            $items[$key] = $this->getItem($key);
+        }
+
+        return $items;
     }
 
     /** @param list<string> $tags */
@@ -194,6 +214,20 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     protected static function newGeneration(): string
     {
         return bin2hex(random_bytes(16));
+    }
+
+    /**
+     * @param list<string> $tags
+     * @return array<int|string, string>
+     */
+    protected static function newTagGenerations(array $tags): array
+    {
+        $generations = [];
+        foreach ($tags as $tag) {
+            $generations[$tag] = self::newGeneration();
+        }
+
+        return $generations;
     }
 
     protected static function normalizeGeneration(mixed $value): ?string

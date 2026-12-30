@@ -6,6 +6,7 @@ namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Support\RedisValueGuard;
 use Psr\Cache\CacheItemInterface;
 use RuntimeException;
 
@@ -98,7 +99,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         $values = $this->readBatch([$this->generationKey($bucket), $this->prefix($bucket) . ':d:' . $key]);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $blob = $values[1] ?? null;
-        $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
+        $record = is_string($blob) ? $this->decodeStateRecord($blob, $key) : null;
         if ($record !== null && $record->namespaceGeneration === $generation) {
             return $this->genericItemFromRecord($key, $record);
         }
@@ -128,16 +129,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         }
 
         return $generations;
-    }
-
-    /**
-     * @throws RuntimeException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
     }
 
     /**
@@ -278,7 +269,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         $items = [];
         foreach ($keys as $index => $key) {
             $blob = $values[$index + 1] ?? null;
-            $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
+            $record = is_string($blob) ? $this->decodeStateRecord($blob, $key) : null;
             if ($record !== null && $record->namespaceGeneration === $generation) {
                 $items[$key] = $this->genericItemFromRecord($key, $record);
 
@@ -374,9 +365,19 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
      * @return list<mixed>
      * @throws RuntimeException
      */
-    private function readBatch(array $keys): array
+    private function readBatch(array $keys, bool $atomic = false): array
     {
-        return AdapterValueNormalizer::requireBatch($this->call('mget', $keys), count($keys));
+        $count = count($keys);
+        if ($this->requiresValidRecords || ($atomic && $this->cluster instanceof \RedisCluster)) {
+            $this->assertAtomicMode();
+
+            return AdapterValueNormalizer::requireBatch(
+                $this->call('eval', RedisValueGuard::READ_STRING_BATCH_SCRIPT, $keys, $count),
+                $count,
+            );
+        }
+
+        return AdapterValueNormalizer::requireBatch($this->call('mget', $keys), $count);
     }
 
     /**

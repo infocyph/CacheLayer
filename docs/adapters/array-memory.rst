@@ -4,7 +4,7 @@
 Array Adapter (``memory``)
 ============================
 
-Factory: ``Cache::memory($namespace, $options, $maxEntries, $maxRetainedBytes, $maxTagGenerations, $nativeScalarReads)``
+Factory: ``Cache::memory($namespace, $options, $maxEntries, $maxRetainedBytes, $maxTagGenerations, $nativeScalarReads, $lru)``
 
 In-process array-backed adapter for fast ephemeral caching.
 
@@ -23,6 +23,12 @@ Characteristics:
 
 The atomic capability is process-local only; it is not a distributed
 coordination mechanism.
+
+With an entry or encoded-byte limit, eviction defaults to write-order FIFO.
+Set ``lru: true`` to let successful single and bulk reads make retained entries
+more recent. Bounded stores inspect up to 16 expiration timestamps at a time
+under pressure and periodically during writes. A full, idle cache remains
+within its configured limits. Unbounded stores remove expired entries on access.
 
 ``Cache::memory('local', maxEntries: 128, nativeScalarReads: true)`` keeps
 untagged strings, integers, booleans, and null in memory. Reads reuse those

@@ -17,13 +17,16 @@ Cache policies
   Standalone Redis and Valkey can limit expiring commands per pipeline and use
   the native script cache. See :doc:`adapters/redis` for the ACL requirements.
 * Process-local array storage can bound retained entries, encoded bytes,
-  and tag generations. Entry-bounded caches can opt into native scalar
-  reads. Use a non-evicting store for atomic coordination.
+  and tag generations. Bounded array caches support opt-in least-recently-used
+  eviction and reclaim expired records during writes. Entry-bounded caches
+  can opt into native scalar reads. Use a non-evicting store for atomic
+  coordination.
 * :doc:`adapters/weak-map` documents optional limits for WeakMap entries and
   encoded payload bytes and tag generations, with bounded cleanup under
   admission pressure.
 * ``rememberFenced()`` protects publication in a shared non-evicting array
-  adapter, SQLite-only Node, and standalone Redis and Valkey. Peers using the
+  adapter, SQLite-only Node, standalone Redis and Valkey, and Redis Cluster
+  with same-bucket tags. Peers using the
   same storage authority can revoke a reservation by invalidating or
   replacing the key.
 * :doc:`memoize/functions` documents isolated memoizer TTLs, explicit callable

@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -55,6 +58,96 @@ $assert($cache->get('tagged') === null, 'Redis Cluster stale tagged value surviv
 
 $assert($cache->clear(), 'Redis Cluster namespace clear failed.');
 $assert($cache->get('key-1') === null, 'Redis Cluster clear did not rotate namespace generation.');
+
+$clusterClient = new RedisCluster(null, $seeds, 2.0, 2.0);
+$options = new CacheOptions(failOpen: false, integrityKey: random_bytes(32), rememberLockLeaseSeconds: 0.1);
+$reader = Cache::redisCluster('release-cluster-fenced', client: $clusterClient, options: $options);
+$writer = Cache::redisCluster('release-cluster-fenced', $seeds, options: $options);
+$fencedAtomic = $writer->atomic() ?? throw new RuntimeException('Expected signed Redis Cluster atomic capability.');
+$key = 'slot.7';
+$tag = 'slot.12';
+
+foreach (['write', 'delete', 'clear', 'tag', 'claim', 'consume'] as $mutation) {
+    $writer->delete($key);
+    $pending = new Fiber(fn(): mixed => $reader->rememberFenced($key, static function (): string {
+        Fiber::suspend();
+
+        return 'old';
+    }, tags: [$tag]));
+    $pending->start();
+    $assert($pending->isSuspended() && $writer->get($key, 'missing') === 'missing', 'Redis Cluster exposed its pending reservation.');
+    $changed = match ($mutation) {
+        'write' => $writer->set($key, 'new', 60),
+        'delete' => $writer->delete($key),
+        'clear' => $writer->clear(),
+        'tag' => $writer->invalidateTag($tag),
+        'consume' => $fencedAtomic->getAndDelete($key, 'missing') === 'missing',
+        default => $fencedAtomic->setIfAbsent($key, 'new', 60),
+    };
+    $assert($changed, 'Redis Cluster peer mutation failed.');
+    $pending->resume();
+    $expected = in_array($mutation, ['write', 'claim'], true) ? 'new' : 'missing';
+    $assert($pending->getReturn() === 'old' && $reader->get($key, 'missing') === $expected, 'Redis Cluster published after a peer mutation.');
+}
+
+$writer->delete($key);
+$old = new Fiber(fn(): mixed => $reader->rememberFenced($key, static fn(): mixed => Fiber::suspend()));
+$old->start();
+$assert($old->isSuspended(), 'Redis Cluster did not start the first leased resolver.');
+usleep(200_000);
+$owner = new Fiber(fn(): mixed => $writer->rememberFenced($key, static fn(): mixed => Fiber::suspend()));
+$owner->start();
+$assert($owner->isSuspended(), 'Redis Cluster did not replace the expired resolver.');
+$old->resume('old');
+$owner->resume('live');
+$assert($reader->get($key) === 'live', 'A superseded Redis Cluster owner removed its replacement.');
+$writer->delete($key);
+
+try {
+    $reader->rememberFenced($key, static fn(): string => 'cross-slot', tags: ['other']);
+
+    throw new RuntimeException('Redis Cluster accepted a cross-bucket fence.');
+} catch (CacheInvalidArgumentException) {
+    $assert($reader->get($key) === null, 'Redis Cluster wrote during a rejected cross-bucket fence.');
+}
+
+$unsigned = Cache::redisCluster('release-cluster-fenced', $seeds);
+$assert($unsigned->set($key, 'unsigned', 60), 'Failed to create a strict-read fixture.');
+
+try {
+    $fencedAtomic->getAndDelete($key);
+
+    throw new RuntimeException('Signed Redis Cluster atomics consumed an unsigned record.');
+} catch (CacheBackendException) {
+    $assert($unsigned->get($key) === 'unsigned', 'Signed Redis Cluster atomics removed a rejected record.');
+}
+$unsigned->delete($key);
+
+$physical = 'release-cluster-fenced:{release-cluster-fenced-18}:d:' . $key;
+$clusterClient->lPush($physical, 'wrong-type');
+
+try {
+    $fencedAtomic->compareAndSet($key, 'missing', 'replacement');
+
+    throw new RuntimeException('Redis Cluster atomic comparison accepted an invalid native key type.');
+} catch (CacheBackendException) {
+    $assert($clusterClient->lIndex($physical, 0) === 'wrong-type', 'Redis Cluster replaced a wrong-type state.');
+}
+$clusterClient->del($physical);
+
+$clusterClient->multi();
+$clusterClient->set($physical, 'caller-value');
+$readerAtomic = $reader->atomic() ?? throw new RuntimeException('Expected reader atomic capability.');
+
+try {
+    $readerAtomic->getAndDelete($key);
+
+    throw new RuntimeException('Redis Cluster atomic consume entered a caller-owned transaction.');
+} catch (CacheBackendException) {
+    $assert($clusterClient->exec() === [true], 'Rejected Redis Cluster atomics modified the caller transaction.');
+    $assert($clusterClient->get($physical) === 'caller-value', 'Rejected Redis Cluster atomics removed the caller value.');
+}
+$clusterClient->del($physical);
 
 $counterClient = new RedisCluster(null, $seeds, 2.0, 2.0);
 $counterClient->setOption(RedisCluster::OPT_SLAVE_FAILOVER, RedisCluster::FAILOVER_DISTRIBUTE);

@@ -234,16 +234,6 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     }
 
     /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
-     * @throws CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
@@ -426,6 +416,7 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         unset($this->weakRefs[$mapped], $this->weakExpires[$mapped], $this->weakTags[$mapped]);
         $this->scalarStore[$mapped] = $blob;
         ++$this->mutation;
+        $this->prunePeriodically();
 
         return true;
     }
@@ -491,25 +482,16 @@ final class WeakMapCacheAdapter extends AbstractCacheAdapter implements AtomicCa
 
     private function pruneExpiredEncoded(): void
     {
-        if (key($this->encodedExpirations) === null) {
-            reset($this->encodedExpirations);
-        }
-        $now = time();
-        $mapped = key($this->encodedExpirations);
-        for ($remaining = self::PRUNE_BATCH; $mapped !== null && $remaining > 0; --$remaining) {
-            $expiresAt = $this->encodedExpirations[$mapped];
-            next($this->encodedExpirations);
-            if ($expiresAt <= $now) {
-                $this->removeEncoded($mapped);
-            }
-            $mapped = key($this->encodedExpirations);
+        foreach (BoundedArrayStore::expiredKeys($this->encodedExpirations, self::PRUNE_BATCH) as $mapped) {
+            $this->removeEncoded($mapped);
         }
     }
 
     private function prunePeriodically(): void
     {
-        if ($this->weakRefs !== [] && ++$this->operationsSinceSweep === self::SWEEP_INTERVAL) {
+        if (($this->weakRefs !== [] || $this->encodedExpirations !== []) && ++$this->operationsSinceSweep === self::SWEEP_INTERVAL) {
             $this->pruneCollected();
+            $this->pruneExpiredEncoded();
         }
     }
 

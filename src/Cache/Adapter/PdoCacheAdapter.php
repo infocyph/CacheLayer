@@ -173,16 +173,6 @@ final class PdoCacheAdapter extends AbstractCacheAdapter implements ConditionalA
     }
 
     /**
-     * @throws CacheBackendException
-     * @throws CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws CacheBackendException

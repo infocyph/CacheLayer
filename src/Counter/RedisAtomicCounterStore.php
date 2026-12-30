@@ -7,6 +7,7 @@ namespace Infocyph\CacheLayer\Counter;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use Infocyph\CacheLayer\Support\RedisValueGuard;
 
 final readonly class RedisAtomicCounterStore implements AtomicCounterStoreInterface
 {
@@ -294,12 +295,9 @@ LUA;
      */
     private function execute(string $script, array $arguments): array|int
     {
-        $this->assertImmediateCommands();
-
         try {
-            /** @var mixed $reply An injected native client can return an error or unexpected response. */
-            $reply = $this->client->eval($script, $arguments, 1);
-        } catch (\RedisException|\RedisClusterException $failure) {
+            $reply = RedisValueGuard::evaluateScript($this->client, $script, $arguments, 1, false);
+        } catch (\RuntimeException $failure) {
             throw new AtomicCounterException('Atomic counter request failed.', 0, $failure);
         }
         if (!is_array($reply) && !is_int($reply)) {

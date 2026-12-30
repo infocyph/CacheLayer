@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
@@ -14,6 +15,27 @@ use RuntimeException;
 trait FilesystemCacheOperations
 {
     use SecuresFilesystemDirectories;
+
+    private string $dataDirectory;
+
+    private string $lockDirectory;
+
+    private string $metadataDirectory;
+
+    /**
+     * @throws CacheInvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function __construct(string $namespace = 'default', ?string $baseDir = null)
+    {
+        $base = rtrim($baseDir ?? rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
+            . str_replace('/', DIRECTORY_SEPARATOR, self::DEFAULT_BASE_DIR), DIRECTORY_SEPARATOR);
+        $root = $base . DIRECTORY_SEPARATOR . 'cache_' . CacheInput::namespace($namespace);
+        $this->dataDirectory = $root . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR;
+        $this->metadataDirectory = $root . DIRECTORY_SEPARATOR . 'meta' . DIRECTORY_SEPARATOR;
+        $this->lockDirectory = $root . DIRECTORY_SEPARATOR . 'locks' . DIRECTORY_SEPARATOR;
+        $this->prepareDirectories($base, $root);
+    }
 
     /**
      * @throws RuntimeException
@@ -156,30 +178,13 @@ trait FilesystemCacheOperations
     }
 
     /**
-     * @throws RuntimeException
-     * @throws CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
-     * @param list<string> $keys
-     * @return array<string, CacheItem>
-     * @throws \Psr\Cache\InvalidArgumentException
+     * @param list<string> $tags
      * @throws RuntimeException
      */
     #[\Override]
-    public function multiFetch(array $keys): array
+    public function rotateTagGenerations(array $tags): bool
     {
-        $items = [];
-        foreach ($keys as $key) {
-            $items[$key] = $this->getItem($key);
-        }
-
-        return $items;
+        return array_all($tags, fn(string $tag): bool => $this->atomicReplace($this->metadataFileFor($tag), self::newGeneration()));
     }
 
     /**
@@ -212,6 +217,22 @@ trait FilesystemCacheOperations
     private function persistItem(CacheItemInterface $item): bool
     {
         return $this->withKeyLock($item->getKey(), fn(): bool => $this->persistItemUnlocked($item));
+    }
+
+    /**
+     * @throws CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws RuntimeException
+     */
+    private function persistItemUnlocked(CacheItemInterface $item): bool
+    {
+        $expires = CachePayloadCodec::expirationFromItem($item);
+        $key = $item->getKey();
+        if ($expires['ttl'] !== null && $expires['ttl'] <= 0) {
+            return $this->deleteItemUnlocked($key);
+        }
+
+        return $this->writeRecord($this->fileFor($key), $this->encodeItem($item, $expires['expiresAt']));
     }
 
     /** @throws RuntimeException */

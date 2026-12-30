@@ -22,6 +22,25 @@ end
 return redis.call('DEL', KEYS[1])
 LUA;
 
+    public const string FENCED_REPLACE_SCRIPT = <<<'LUA'
+local current = redis.call('GET', KEYS[1])
+if (ARGV[5] == 'absent' and current) or (ARGV[5] == 'present' and current ~= ARGV[1]) then
+    return 0
+end
+for i = 2, #KEYS do
+    local generation = redis.call('GET', KEYS[i])
+    if not generation or string.lower(generation) ~= ARGV[i + 4] then
+        return 0
+    end
+end
+if tonumber(ARGV[3]) > 0 then
+    redis.call('SET', KEYS[1], ARGV[2], ARGV[4], ARGV[3])
+else
+    redis.call('SET', KEYS[1], ARGV[2])
+end
+return 1
+LUA;
+
     /** Unlike MGET, GET raises a server error when the key has the wrong Redis type. */
     public const string READ_STRING_BATCH_SCRIPT = <<<'LUA'
 local values = {}
@@ -45,6 +64,14 @@ LUA;
 
     /** @var array<string, string> */
     private static array $scriptHashes = [];
+
+    /** @throws \RuntimeException */
+    public static function assertImmediateCommands(\Redis|\RedisCluster $client): void
+    {
+        if ($client->getMode() !== \Redis::ATOMIC) {
+            throw new \RuntimeException('Redis cache coordination requires immediate commands.');
+        }
+    }
 
     /** @throws \RuntimeException */
     public static function conditionalDeletionResult(mixed $result): ?bool
@@ -72,9 +99,10 @@ LUA;
      * @param list<string> $arguments
      * @throws \RuntimeException
      */
-    public static function evaluateScript(\Redis $client, string $script, array $arguments, int $numKeys, bool $cached): mixed
+    public static function evaluateScript(\Redis|\RedisCluster $client, string $script, array $arguments, int $numKeys, bool $cached): mixed
     {
-        if (!$cached || $client::class !== \Redis::class) {
+        self::assertImmediateCommands($client);
+        if (!$cached || !$client instanceof \Redis || $client::class !== \Redis::class) {
             return $client->eval($script, $arguments, $numKeys);
         }
 
@@ -102,9 +130,31 @@ LUA;
         return $result;
     }
 
+    /**
+     * @param array<string, string> $generations
+     * @return list<string>
+     */
+    public static function fencedReplaceArguments(string $key, ?string $observed, string $replacement, int $ttl, string $unit, array $generations): array
+    {
+        return [$key, ...array_keys($generations), $observed ?? '', $replacement, (string) $ttl, $unit,
+            $observed === null ? 'absent' : 'present', ...array_values($generations)];
+    }
+
+    /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
+    public static function leaseMilliseconds(float $seconds): int
+    {
+        $milliseconds = ceil($seconds * 1_000.0);
+        if ($milliseconds > (float) (PHP_INT_MAX >> 1)) {
+            throw new \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException('The Redis resolver lease exceeds the supported duration.');
+        }
+
+        return (int) $milliseconds;
+    }
+
     /** @throws \RuntimeException */
     public static function read(\Redis $client, string $key): mixed
     {
+        self::assertImmediateCommands($client);
         $client->clearLastError();
         $value = $client->get($key);
         if ($value === false && $client->getLastError() !== null) {
@@ -137,6 +187,7 @@ LUA;
      */
     public static function setNx(\Redis $client, string $key, string $blob, array $options): bool
     {
+        self::assertImmediateCommands($client);
         $client->clearLastError();
         $stored = $client->set($key, $blob, $options);
         if ($stored === true) {
@@ -147,6 +198,14 @@ LUA;
         }
 
         return false;
+    }
+
+    public static function usesImmediateRawCommands(\Redis|\RedisCluster $client): bool
+    {
+        return $client->getMode() === \Redis::ATOMIC
+            && $client->getOption(\Redis::OPT_SERIALIZER) === \Redis::SERIALIZER_NONE
+            && $client->getOption(\Redis::OPT_COMPRESSION) === \Redis::COMPRESSION_NONE
+            && in_array($client->getOption(\Redis::OPT_PREFIX), ['', null], true);
     }
 
     /**

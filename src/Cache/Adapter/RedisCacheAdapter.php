@@ -180,16 +180,6 @@ LUA;
     }
 
     /**
-     * @throws CacheInvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
@@ -379,9 +369,7 @@ LUA;
      */
     private function evaluateScript(string $script, array $arguments, int $numKeys): mixed
     {
-        return $this->options()->redisScriptCache
-            ? RedisValueGuard::evaluateScript($this->redis, $script, $arguments, $numKeys, true)
-            : $this->redis->eval($script, $arguments, $numKeys);
+        return RedisValueGuard::evaluateScript($this->redis, $script, $arguments, $numKeys, $this->options()->redisScriptCache);
     }
 
     /**

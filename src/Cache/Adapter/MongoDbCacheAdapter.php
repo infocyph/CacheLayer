@@ -243,16 +243,6 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     }
 
     /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
@@ -324,12 +314,7 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $this->storeTagGenerations($generations);
+        return $this->storeTagGenerations(self::newTagGenerations($tags));
     }
 
     /**

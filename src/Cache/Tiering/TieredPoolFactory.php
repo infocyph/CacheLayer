@@ -66,6 +66,23 @@ final class TieredPoolFactory
     }
 
     /**
+     * @template T of object
+     * @param class-string<T> $type
+     * @return T|null
+     * @throws CacheInvalidArgumentException
+     */
+    private static function client(mixed $client, string $type, string $driver, int|string $index): ?object
+    {
+        if ($client === null || $client instanceof $type) {
+            return $client;
+        }
+
+        throw new CacheInvalidArgumentException(
+            sprintf("%s tier at index '%s' requires `client` instance of %s.", $driver, (string) $index, $type),
+        );
+    }
+
+    /**
      * @param array $descriptor The descriptor argument.
      * @param int|string $index The index argument.
      * @phpstan-param array<string, mixed> $descriptor
@@ -92,17 +109,17 @@ final class TieredPoolFactory
             'memcached' => new Adapter\MemcachedCacheAdapter(
                 $namespace,
                 self::servers($descriptor['servers'] ?? null),
-                self::memcachedClient($client, $index),
+                self::client($client, \Memcached::class, 'Memcached', $index),
             ),
             'redis' => new Adapter\RedisCacheAdapter(
                 $namespace,
                 self::string($descriptor, 'dsn', 'redis://127.0.0.1:6379'),
-                self::redisClient($client, $index, 'redis'),
+                self::client($client, \Redis::class, 'Redis', $index),
             ),
             'valkey' => new Adapter\ValkeyCacheAdapter(
                 $namespace,
                 self::string($descriptor, 'dsn', 'valkey://127.0.0.1:6379'),
-                self::redisClient($client, $index, 'valkey'),
+                self::client($client, \Redis::class, 'Valkey', $index),
             ),
             'redis_cluster' => new Adapter\RedisClusterCacheAdapter(
                 $namespace,
@@ -117,7 +134,7 @@ final class TieredPoolFactory
                 self::nullableString($descriptor, 'dsn'),
                 self::nullableString($descriptor, 'username'),
                 self::nullableString($descriptor, 'password'),
-                self::pdoClient($client, $index),
+                self::client($client, \PDO::class, 'PDO', $index),
                 self::string($descriptor, 'table', 'cachelayer_entries'),
             ),
             'sqlite' => new Adapter\PdoCacheAdapter(
@@ -194,22 +211,6 @@ final class TieredPoolFactory
             static fn(mixed $value): bool => is_int($value),
             'int',
         );
-    }
-
-    /** @throws CacheInvalidArgumentException */
-    private static function memcachedClient(mixed $client, int|string $index): ?\Memcached
-    {
-        if ($client === null) {
-            return null;
-        }
-
-        if (!$client instanceof \Memcached) {
-            throw new CacheInvalidArgumentException(
-                sprintf("Memcached tier at index '%s' requires `client` instance of Memcached.", (string) $index),
-            );
-        }
-
-        return $client;
     }
 
     /**
@@ -295,42 +296,6 @@ final class TieredPoolFactory
         }
 
         return null;
-    }
-
-    /** @throws CacheInvalidArgumentException */
-    private static function pdoClient(mixed $client, int|string $index): ?\PDO
-    {
-        if ($client === null) {
-            return null;
-        }
-
-        if (!$client instanceof \PDO) {
-            throw new CacheInvalidArgumentException(
-                sprintf("PDO tier at index '%s' requires `client` instance of PDO.", (string) $index),
-            );
-        }
-
-        return $client;
-    }
-
-    /** @throws CacheInvalidArgumentException */
-    private static function redisClient(mixed $client, int|string $index, string $driver): ?\Redis
-    {
-        if ($client === null) {
-            return null;
-        }
-
-        if (!$client instanceof \Redis) {
-            throw new CacheInvalidArgumentException(
-                sprintf(
-                    "%s tier at index '%s' requires `client` instance of Redis.",
-                    ucfirst($driver),
-                    (string) $index,
-                ),
-            );
-        }
-
-        return $client;
     }
 
     /** @throws CacheInvalidArgumentException */

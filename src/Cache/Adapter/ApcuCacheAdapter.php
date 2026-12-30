@@ -125,16 +125,6 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
     }
 
     /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
-     * @throws CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>

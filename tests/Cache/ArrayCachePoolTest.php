@@ -9,6 +9,7 @@ use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
+use Infocyph\CacheLayer\Cache\Adapter\BoundedArrayStore;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
@@ -246,6 +247,30 @@ test('bounded memory uses FIFO by last write for disposable entries', function (
         ->and($adapter->getItem('kept')->get())->toBe(1);
 });
 
+test('bounded LRU preserves recently read values across single and bulk lookups', function (bool $native): void {
+    $cache = Cache::memory(maxEntries: 3, nativeScalarReads: $native, lru: true);
+    expect($cache->setMultiple(['a' => null, 'b' => 2, 'c' => 3]))->toBeTrue()
+        ->and($cache->get('a', 'miss'))->toBeNull()
+        ->and(iterator_to_array($cache->getMultiple(['b', 'missing'], 'miss')))->toBe(['b' => 2, 'missing' => 'miss'])
+        ->and($cache->set('d', 4))->toBeTrue()
+        ->and($cache->get('c', 'miss'))->toBe('miss')
+        ->and($cache->get('a', 'miss'))->toBeNull()
+        ->and($cache->get('b'))->toBe(2)
+        ->and(fn(): Cache => Cache::memory(lru: true))->toThrow(CacheInvalidArgumentException::class);
+})->with([false, true]);
+
+test('bounded array admits a write by reclaiming an unread expired entry before evicting a live entry', function (): void {
+    $adapter = new ArrayCacheAdapter(maxEntries: 2);
+    $cache = new Cache($adapter);
+    expect($cache->set('first', 'keep'))->toBeTrue()
+        ->and($cache->set('expiring', 'short', 1))->toBeTrue();
+    usleep(1_100_000);
+    expect($cache->set('new', 'written'))->toBeTrue()
+        ->and($adapter->capacityMetrics())->toBe(['retained_entries' => 2, 'capacity_evictions' => 0])
+        ->and($cache->get('first'))->toBe('keep')
+        ->and($cache->get('expiring'))->toBeNull();
+});
+
 test('native scalar reads preserve cache admission, expiry, nulls and eviction', function (): void {
     $cache = Cache::memory('native-array', new CacheOptions(maxPayloadBytes: 256), maxEntries: 3, nativeScalarReads: true);
     expect($cache->atomic())->toBeNull()
@@ -275,12 +300,17 @@ test('native scalar reads retain the encoded representation for signed or compre
     $signedCache = new Cache($signed, options: new CacheOptions(integrityKey: random_bytes(32), failOpen: false));
     $compressedCache = new Cache($compressed, options: new CacheOptions(compressionThreshold: 1));
     $value = str_repeat('payload', 200);
-    $state = new ReflectionProperty(ArrayCacheAdapter::class, 'store');
+    $state = new ReflectionProperty(ArrayCacheAdapter::class, 'boundedStore');
+    $signedStore = $state->getValue($signed);
+    $compressedStore = $state->getValue($compressed);
+    if (!$signedStore instanceof BoundedArrayStore || !$compressedStore instanceof BoundedArrayStore) {
+        throw new RuntimeException('Expected bounded array stores.');
+    }
 
     expect($signedCache->set('value', $value))->toBeTrue()
         ->and($compressedCache->set('value', $value))->toBeTrue()
-        ->and(array_values((array) $state->getValue($signed))[0] ?? null)->toStartWith('cl3-sig:')
-        ->and(array_values((array) $state->getValue($compressed))[0] ?? null)->toStartWith('cl2-gz:')
+        ->and($signedStore->get('native-signed:d:value'))->toStartWith('cl3-sig:')
+        ->and($compressedStore->get('native-compressed:d:value'))->toStartWith('cl2-gz:')
         ->and($signedCache->get('value'))->toBe($value)
         ->and($compressedCache->get('value'))->toBe($value);
 });

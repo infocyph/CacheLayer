@@ -216,17 +216,6 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     }
 
     /**
-     * @throws \Psr\Cache\InvalidArgumentException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
-     * @throws \RuntimeException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException

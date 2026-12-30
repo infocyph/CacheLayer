@@ -71,6 +71,18 @@ test('weak map prunes collected entries across bounded batches of unrelated oper
         ->and($cache->get('live'))->toBe($live);
 });
 
+test('bounded weak map sweeps unread encoded expirations during scalar writes without pressure', function (): void {
+    $adapter = new WeakMapCacheAdapter('weak-scalar-sweep', maxEntries: 32, maxRetainedBytes: 8192);
+    $cache = new Cache($adapter);
+    expect($cache->set('expired', 'short', 1))->toBeTrue();
+    usleep(1_100_000);
+    foreach (range(1, 8) as $index) {
+        expect($cache->set('new.' . $index, $index))->toBeTrue();
+    }
+    expect(new ReflectionProperty($adapter, 'scalarStore')->getValue($adapter))->toHaveCount(8)
+        ->and($cache->get('new.8'))->toBe(8);
+});
+
 test('weak map sweeps collected references during new-object writes', function (): void {
     $adapter = new WeakMapCacheAdapter('weak-writes');
     $cache = new Cache($adapter, options: new CacheOptions(allowObjects: true));

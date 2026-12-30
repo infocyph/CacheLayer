@@ -217,16 +217,6 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     }
 
     /**
-     * @throws RuntimeException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws RuntimeException
@@ -266,12 +256,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $this->storeTagGenerations($generations);
+        return $this->storeTagGenerations(self::newTagGenerations($tags));
     }
 
     /**

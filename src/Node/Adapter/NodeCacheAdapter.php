@@ -200,7 +200,7 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         $version = $this->l1Version;
         $loaded = $this->attempt(
             fn(): array => $this->l2->getTagGenerations($missing),
-            $this->freshGenerations($missing),
+            self::newTagGenerations($missing),
             'l2_failure',
         );
         if ($this->l1Readable && $this->l1 instanceof TagGenerationCacheInterface && $this->l1Version === $version) {
@@ -209,15 +209,6 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         }
 
         return $cached + $loaded;
-    }
-
-    /**
-     * @throws Throwable
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
     }
 
     public function isAuthoritative(): bool
@@ -410,20 +401,6 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         } catch (Throwable) {
             $this->metric('l1_clear_failure');
         }
-    }
-
-    /**
-     * @param list<string> $tags
-     * @return array<int|string, string>
-     */
-    private function freshGenerations(array $tags): array
-    {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $generations;
     }
 
     private function metric(string $name, int $amount = 1): void

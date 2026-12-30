@@ -58,13 +58,7 @@ final readonly class ClusterCoordinator
      */
     public function invalidateTags(array $tags): void
     {
-        $seen = [];
-        foreach ($tags as $tag) {
-            if (isset($seen[$tag])) {
-                continue;
-            }
-
-            $seen[$tag] = true;
+        foreach (array_unique($tags) as $tag) {
             $this->invalidateTag($tag);
         }
     }

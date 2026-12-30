@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
-use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Psr\Cache\CacheItemInterface;
@@ -20,21 +19,6 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
 
     private const string KEY_LOCK_LABEL = 'File cache key lock';
 
-    private string $dataDirectory;
-
-    private string $lockDirectory;
-
-    private string $metadataDirectory;
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws RuntimeException
-     */
-    public function __construct(string $namespace = 'default', ?string $baseDir = null)
-    {
-        $this->createDirectory($namespace, $baseDir);
-    }
-
     #[\Override]
     public function clear(): bool
     {
@@ -43,23 +27,6 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         $this->clearDeferred();
 
         return $ok;
-    }
-
-    /**
-     * @param list<string> $tags
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function rotateTagGenerations(array $tags): bool
-    {
-        foreach ($tags as $tag) {
-            $path = $this->metadataFileFor($tag);
-            if (!$this->atomicReplace($path, self::newGeneration())) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**
@@ -74,33 +41,6 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         }
 
         return $this->persistItem($item);
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws RuntimeException
-     */
-    private function createDirectory(string $ns, ?string $baseDir): void
-    {
-        $baseDir = rtrim($baseDir ?? $this->defaultBaseDirectory(), DIRECTORY_SEPARATOR);
-        $ns = CacheInput::namespace($ns);
-        $root = $baseDir . DIRECTORY_SEPARATOR . 'cache_' . $ns;
-        $this->dataDirectory = $root . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR;
-        $this->metadataDirectory = $root . DIRECTORY_SEPARATOR . 'meta' . DIRECTORY_SEPARATOR;
-        $this->lockDirectory = $root . DIRECTORY_SEPARATOR . 'locks' . DIRECTORY_SEPARATOR;
-
-        $this->ensureBaseDirectoryExists($baseDir);
-        $this->ensureCacheDirectoryExists($root);
-        foreach ([$this->dataDirectory, $this->metadataDirectory, $this->lockDirectory] as $directory) {
-            $this->ensureCacheDirectoryExists($directory);
-        }
-    }
-
-    private function defaultBaseDirectory(): string
-    {
-        return rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
-            . DIRECTORY_SEPARATOR
-            . str_replace('/', DIRECTORY_SEPARATOR, self::DEFAULT_BASE_DIR);
     }
 
     private function deleteItemUnlocked(string $key): bool
@@ -145,22 +85,14 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         return $this->dataDirectory . hash('xxh128', $key) . '.cache';
     }
 
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws \InvalidArgumentException
-     * @throws RuntimeException
-     */
-    private function persistItemUnlocked(CacheItemInterface $item): bool
+    /** @throws RuntimeException */
+    private function prepareDirectories(string $baseDir, string $root): void
     {
-        $expires = CachePayloadCodec::expirationFromItem($item);
-        $ttl = $expires['ttl'];
-        if ($ttl !== null && $ttl <= 0) {
-            return $this->deleteItemUnlocked($item->getKey());
+        $this->ensureBaseDirectoryExists($baseDir);
+        $this->ensureCacheDirectoryExists($root);
+        foreach ([$this->dataDirectory, $this->metadataDirectory, $this->lockDirectory] as $directory) {
+            $this->ensureCacheDirectoryExists($directory);
         }
-
-        $blob = $this->encodeItem($item, $expires['expiresAt']);
-
-        return $this->writeThenReplace($this->fileFor($item->getKey()), $blob);
     }
 
     /** @throws RuntimeException */
@@ -188,5 +120,11 @@ class FileCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolIn
         $err = error_get_last()['message'] ?? 'unknown error';
 
         throw new RuntimeException($prefix . ": $err");
+    }
+
+    /** @throws RuntimeException */
+    private function writeRecord(string $file, string $blob): bool
+    {
+        return $this->writeThenReplace($file, $blob);
     }
 }

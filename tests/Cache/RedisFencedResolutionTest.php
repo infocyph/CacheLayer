@@ -10,6 +10,7 @@ use Infocyph\CacheLayer\Cache\Adapter\RedisCacheAdapter;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Cache\Lock\RedisLockProvider;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Tests\Support\CacheFixture;
@@ -116,6 +117,34 @@ test('shared tier recovery requires a bounded read-through upper tier and suppor
         ->and(fn(): Cache => Cache::tiered([$bounded, new ArrayCacheAdapter()], writeToL1: false, sharedRecovery: true))
         ->toThrow(CacheInvalidArgumentException::class);
 });
+
+test('native cache atomics never enter caller-owned Redis queues', function (string $backend, int $mode): void {
+    $factory = $backend === 'redis' ? Cache::redis(...) : Cache::valkey(...);
+    $client = fencedRedisClient($backend);
+    $namespace = 'atomic-queue-' . bin2hex(random_bytes(8));
+    $cache = $factory($namespace, client: $client, options: new CacheOptions(failOpen: false));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected atomic capability.');
+    $locks = new RedisLockProvider($client, $namespace . ':l:');
+    $handle = $locks->acquire('held', waitSeconds: 0.0) ?? throw new RuntimeException('Expected a native lock.');
+    expect($cache->set('existing', 'keep'))->toBeTrue();
+    try {
+        $client->multi($mode);
+        $client->set($namespace . ':d:caller', 'queued');
+        $locks->release($handle);
+        expect(fn(): mixed => $atomic->getAndDelete('existing'))->toThrow(CacheBackendException::class)
+            ->and(fn(): bool => $atomic->setIfAbsent('missing', 'wrong'))->toThrow(CacheBackendException::class)
+            ->and(fn(): bool => $atomic->compareAndSet('existing', 'keep', 'wrong'))->toThrow(CacheBackendException::class)
+            ->and(fn(): bool => $locks->refresh($handle, 60.0))->toThrow(RuntimeException::class)
+            ->and(fn(): mixed => $locks->acquire('other', 0.0))->toThrow(RuntimeException::class)
+            ->and($client->exec())->toBe([true])
+            ->and($locks->refresh($handle, 1.0))->toBeTrue()
+            ->and($cache->get('existing'))->toBe('keep')
+            ->and($cache->get('missing'))->toBeNull();
+    } finally {
+        $locks->release($handle);
+        $cache->clear();
+    }
+})->with(['redis', 'valkey'])->with([Redis::MULTI, Redis::PIPELINE]);
 
 test('native resolver reservations are invisible and revoked by peer mutations', function (string $backend, string $mutation): void {
     $factory = $backend === 'redis' ? Cache::redis(...) : Cache::valkey(...);

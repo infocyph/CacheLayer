@@ -50,6 +50,23 @@ Redis can reject a multi-key read. Strict mode reports that failed batch as a
 backend exception. The default mode uses the caller's fallback. Reads recover
 once the relevant keys reside on the same primary.
 
+Fenced resolution
+-----------------
+
+``rememberFenced()`` supports untagged keys and tags that share the key's
+CacheLayer bucket. It requires a native phpredis client that executes
+commands immediately, reads primaries, and has serializer, compression and
+additional key prefixes disabled. Other tag sets are rejected before the
+resolver runs. The bucket generation, lease owner, and tag generations are
+checked together in the publishing script. A peer write, delete, clear, or
+tag invalidation revokes the older publication. Use one consistent group of
+peers across deployment changes. Replica promotion and lease durability
+across asynchronous replication are outside this guarantee.
+
+With ``failOpen: false`` and an integrity key, conditional operations reject
+invalid records before replacing or consuming them. A namespace that contains
+unsigned records needs to be cleared or migrated before enabling this mode.
+
 Example
 -------
 
