@@ -271,7 +271,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     public function reconcileUpperTiers(): bool
     {
         return $this->mutate(
-            $this->sharedRecovery !== null ? $this->sharedRecovery->reconcile(...) : $this->clearUpperTiers(...),
+            fn(): bool => $this->sharedRecovery?->reconcile() ?? $this->clearUpperTiers(),
             reconcile: true,
         );
     }

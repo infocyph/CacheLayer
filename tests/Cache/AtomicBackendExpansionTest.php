@@ -6,6 +6,9 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
+use Fiber;
 use FilesystemIterator;
 use Memcached;
 use RecursiveDirectoryIterator;
@@ -78,6 +81,39 @@ test('SQLite PDO supports the full atomic cache contract', function () {
         }
     }
 });
+
+test('PDO atomics preserve newer mutations during serialization callbacks', function (string $operation): void {
+    $cache = Cache::pdo('pdo-atomic-callback', 'sqlite::memory:', options: new CacheOptions(allowObjects: true, failOpen: false));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('PDO atomic capability is required.');
+    if ($operation === 'consume') {
+        expect($cache->set('item', new PausingArrayCacheValue(pauseOnRead: true)))->toBeTrue();
+    } else {
+        expect($cache->setTagged('item', 'before', ['group']))->toBeTrue();
+    }
+    if ($operation === 'claim') {
+        expect($cache->invalidateTag('group'))->toBeTrue();
+    }
+
+    $value = new PausingArrayCacheValue();
+    $pending = new Fiber(match ($operation) {
+        'claim' => fn(): bool => $atomic->setIfAbsent('item', $value),
+        'consume' => fn(): mixed => $atomic->getAndDelete('item', 'missing'),
+        default => fn(): bool => $atomic->compareAndSet('item', 'before', $value),
+    });
+    $pending->start();
+    expect($pending->isSuspended())->toBeTrue();
+
+    $changed = match ($operation) {
+        'compare-delete' => $cache->delete('item'),
+        'compare-tag' => $cache->invalidateTag('group'),
+        default => $cache->set('item', 'peer'),
+    };
+    expect($changed)->toBeTrue();
+    $pending->resume();
+
+    expect($pending->getReturn())->toBe($operation === 'consume' ? 'missing' : false)
+        ->and($cache->get('item', 'missing'))->toBe(in_array($operation, ['compare-delete', 'compare-tag'], true) ? 'missing' : 'peer');
+})->with(['claim', 'consume', 'compare-write', 'compare-delete', 'compare-tag']);
 
 if (!class_exists(Memcached::class)) {
     throw new RuntimeException('Memcached extension is required for the configured atomic test matrix.');

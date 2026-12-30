@@ -41,11 +41,11 @@ trait PdoAtomicOperations
                 return false;
             }
 
-            return $this->atomicUpdateExisting(
-                $key,
-                $this->encodeItem($replacement, $expiration['expiresAt']),
-                $expiration['expiresAt'],
-            );
+            $payload = $this->encodeItem($replacement, $expiration['expiresAt']);
+
+            return !CachePayloadCodec::isExpired($expiration['expiresAt'])
+                && $this->atomicObservationStillMatches($key, $row, $record)
+                && $this->atomicUpdateExisting($key, $payload, $expiration['expiresAt']);
         });
     }
 
@@ -69,6 +69,9 @@ trait PdoAtomicOperations
             }
 
             $record = $this->recordFromRow($key, $row);
+            if (!$this->atomicObservationStillMatches($key, $row)) {
+                return $this->genericMiss($key);
+            }
             if (!$this->deleteItem($key)) {
                 throw new RuntimeException('Atomic PDO cache deletion failed.');
             }
@@ -103,11 +106,12 @@ trait PdoAtomicOperations
             }
 
             $payload = $this->encodeItem($item, $expiration['expiresAt']);
-            if ($row !== null) {
-                return $this->atomicUpdateExisting($key, $payload, $expiration['expiresAt']);
-            }
 
-            return $this->atomicInsertIfMissing($key, $payload, $expiration['expiresAt']);
+            return !CachePayloadCodec::isExpired($expiration['expiresAt'])
+                && $this->atomicObservationStillMatches($key, $row)
+                && ($row === null
+                    ? $this->atomicInsertIfMissing($key, $payload, $expiration['expiresAt'])
+                    : $this->atomicUpdateExisting($key, $payload, $expiration['expiresAt']));
         });
     }
 
@@ -180,6 +184,28 @@ trait PdoAtomicOperations
         }
 
         return $statement->rowCount() === 1;
+    }
+
+    /**
+     * @param array{payload:string, expires:int|null}|null $observed
+     * @throws CacheBackendException
+     */
+    private function atomicObservationStillMatches(string $key, ?array $observed, ?CacheRecord $liveRecord = null): bool
+    {
+        $options = $this->options();
+        if (!$options->allowObjects && !$options->allowClosures) {
+            return true;
+        }
+
+        // A serialization callback may write through the PDO connection holding this transaction.
+        $current = $this->atomicFetchRow($key);
+        if ($current === null || $observed === null) {
+            return $current === $observed;
+        }
+
+        return $current['expires'] === $observed['expires'] && hash_equals($observed['payload'], $current['payload'])
+            && ($liveRecord === null || (!CachePayloadCodec::isExpired($current['expires'])
+                && !CachePayloadCodec::isExpired($liveRecord->expiresAt) && $this->atomicRecordTagsAreCurrent($liveRecord)));
     }
 
     /** @throws CacheBackendException */
