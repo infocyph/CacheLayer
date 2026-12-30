@@ -492,12 +492,12 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
      */
     private function readMulti(array $keys, int $flags = 0): array
     {
-        $stored = $this->client->getMulti($keys, $flags);
-        if ($this->strictBackendErrors && (!is_array($stored) || !$this->resultSucceededOrMissing())) {
+        $stored = AdapterValueNormalizer::nullableArray($this->client->getMulti($keys, $flags));
+        if ($this->strictBackendErrors && ($stored === null || !$this->resultSucceededOrMissing())) {
             throw new RuntimeException('Memcached read failed.');
         }
 
-        return is_array($stored) ? $stored : [];
+        return $stored ?? [];
     }
 
     private function resultSucceededOrMissing(): bool

@@ -134,9 +134,9 @@ LUA;
     public function getItem(string $key): CacheItem
     {
         $mapped = $this->map($key);
-        $raw = AdapterValueNormalizer::nullableString(
-            $this->strictBackendErrors ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped),
-        );
+        $raw = $this->strictBackendErrors
+            ? RedisValueGuard::read($this->redis, $mapped)
+            : AdapterValueNormalizer::nullableString($this->redis->get($mapped));
         if ($raw !== null) {
             $record = $this->decodeRecordFromBlob($raw, $key);
             if ($record !== null) {
@@ -194,16 +194,15 @@ LUA;
         }
 
         $prefixed = array_map($this->map(...), $keys);
-        $rawVals = match (true) {
+        $rawVals = AdapterValueNormalizer::requireBatch(match (true) {
             !$this->strictBackendErrors => $this->redis->mget($prefixed),
             RedisValueGuard::usesImmediateRawCommands($this->redis) => $this->evaluateScript(
                 RedisValueGuard::READ_STRING_BATCH_SCRIPT,
                 $prefixed,
                 count($prefixed),
             ),
-            default => array_map(fn(string $key): mixed => RedisValueGuard::read($this->redis, $key), $prefixed),
-        };
-        $rawVals = AdapterValueNormalizer::requireBatch($rawVals, count($keys));
+            default => array_map(fn(string $key): ?string => RedisValueGuard::read($this->redis, $key), $prefixed),
+        }, count($keys));
 
         $items = [];
         $stale = [];

@@ -95,12 +95,23 @@ matched all 124 runtime PHP files and passed the isolated consumer.
 [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52662161136),
 [CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52662152990).
 
+The native qualification batch at `2e90f9b` passed all three hosted workflows,
+including Redis Cluster on PHP 8.4, 8.5 and 8.6. Its 189,472-byte production
+archive matched all 124 runtime PHP files and passed the isolated consumer.
+The two-minute Runwire 5.0 soaks from that archive validated 11,944,846
+requests with 6 MiB allocated growth and an 8 MiB peak per worker. Hosted
+Psalm reported seven informational native reply assignments. The follow-up
+validates those values at the driver boundary through the shared normalizer.
+[Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52702781118),
+[Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52702781722),
+[CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52702775484).
+
 | Remaining work | IDs | Evidence needed to close |
 | --- | --- | --- |
 | Resolver and tier coordination | ATM01–05, ATM10–12 | Redis Cluster now fences publication on primaries for untagged and same-bucket tagged keys. Acknowledged graceful promotion on a fresh native connection, Redis Cluster tagged atomics, and standalone Redis read timeouts are covered. Retained-client promotion on phpredis 6.2.0, abrupt failover, ambiguous write timeouts, and other tagged-operation lanes remain open. |
 | Local retention and worker lifecycle | MEM03–04, MEM08, MZ10 | Two-minute Runwire consumers and the bounded Array expiry-index cost are recorded in P15-03. Representative production-host density, connections and saturation remain qualification work. |
 | Native boundaries | ADP02, ADP06, CNT08, SEC03–04, SEC09–12, OBS03 | Complete the per-backend review of limits, outcomes, coordination, trust and diagnostics. Record tested versions and the behavior at each boundary. |
-| Source audit and consolidation | P01–P02, P14 | The mechanical source inventory and duplicate-method pass cover all 124 production files. Complete the remaining semantic rule dispositions and keep the measured footprint delta visible. This batch shares one key-bucketing implementation across Redis Cluster and ScyllaDB. The source remains 120,552 bytes above the 547,634-byte baseline. |
+| Source audit and consolidation | P01–P02, P14 | The mechanical source inventory and duplicate-method pass cover all 124 production files. Complete the remaining semantic rule dispositions and keep the measured footprint delta visible. This batch shares one key-bucketing implementation across Redis Cluster and ScyllaDB. The source remains 120,520 bytes above the 547,634-byte baseline. |
 | Resource and release qualification | P03, P15–P16 | Qualify the remaining workloads and backend resource budgets, record each inventory disposition, and verify the resulting PR head. |
 | Exploratory item requiring a test environment | ADP09 | Native SQL Server evaluation needs an authorized target and PDO_SQLSRV. Keep it visible as P2 until its disposition is recorded. |
 
@@ -638,7 +649,7 @@ plan. The file-by-file engineering-rule review remains in progress.
 ## 9. Open risks and decisions
 
 - CacheLayer 4.3 remains the proposed compatible target for DBLayer's `^4.2` range. Incompatible adapter, record, default or atomic contracts require a CacheLayer major-version decision, a migration plan and consumer compatibility evidence.
-- Production baseline is 547,634 bytes, 118 PHP files, 117 named types, and 987 named functions or methods. The current batch totals 668,186 production PHP bytes across 124 files. The shared bucketing code removes two private methods overall. The source grows by 1,804 bytes over `067413c` with the strict native outcomes and script-cache support. The byte reduction target remains open.
+- Production baseline is 547,634 bytes, 118 PHP files, 117 named types, and 987 named functions or methods. The current batch totals 668,154 production PHP bytes across 124 files. The shared bucketing code removes two private methods overall. The source grows by 1,772 bytes over `067413c` with the strict native outcomes and script-cache support. The byte reduction target remains open.
 - Strict key invalidation and lock-to-publication fencing may be impossible across independent backend domains. Scope guarantees to actual authority, reject unsupported strict operation, preserve documented eventual disposable-cache modes.
 - Scylla [v1.5.1](https://github.com/he4rt/scylladb-php-driver/releases/tag/v1.5.1) has PHP 8.4 and 8.5 Ubuntu binaries. The pinned source preset passed real CQL and LWT against ScyllaDB 2026.2 locally and in the [PHP 8.6 hosted lane](https://github.com/infocyph/CacheLayer/actions/runs/52243557159/job/161558348506) at `84e76dc`. The existing PHP 8.6 lowest MongoDB dependencies still require native qualification before the current exception can be removed.
 - Authenticated encryption, SQL Server atomics, adaptive refresh and other P2 candidates must earn scope, complexity and dependency-free implementation; preserve explicit disposition.

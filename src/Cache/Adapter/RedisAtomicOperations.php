@@ -68,7 +68,7 @@ LUA;
     public function atomicCompareAndDelete(string $key, mixed $expected): bool
     {
         $mapped = $this->map($key);
-        $raw = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        $raw = RedisValueGuard::read($this->redis, $mapped);
         if ($raw === null) {
             return false;
         }
@@ -111,7 +111,7 @@ LUA;
         }
 
         $mapped = $this->map($key);
-        $existing = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        $existing = RedisValueGuard::read($this->redis, $mapped);
         if ($existing === null) {
             return false;
         }
@@ -210,7 +210,7 @@ LUA;
             return true;
         }
 
-        $existing = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $key));
+        $existing = RedisValueGuard::read($this->redis, $key);
         if ($existing === null) {
             return RedisValueGuard::setNx($this->redis, $key, $blob, $options);
         }
@@ -286,7 +286,7 @@ LUA;
         $milliseconds = RedisValueGuard::leaseMilliseconds($lease);
 
         $mapped = $this->map($key);
-        $previous = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        $previous = RedisValueGuard::read($this->redis, $mapped);
         $record = $previous === null ? null : $this->decodeStateRecord($previous, $key);
         if ($record !== null && ($record->namespaceGeneration !== null || $this->tagSnapshotIsCurrent($record->tags))) {
             throw new CacheBackendException('A cache resolver cannot reserve publication for this key.');
@@ -330,7 +330,7 @@ LUA;
     private function consumeRequiredRecord(string $key): CacheItem
     {
         $mapped = $this->map($key);
-        $raw = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        $raw = RedisValueGuard::read($this->redis, $mapped);
         if ($raw === null) {
             return $this->genericMiss($key);
         }
@@ -392,7 +392,7 @@ LUA;
      */
     private function tryExchange(string $key, string $mapped, string $blob, ?int $deadline): ?CacheItem
     {
-        $existing = AdapterValueNormalizer::nullableString(RedisValueGuard::read($this->redis, $mapped));
+        $existing = RedisValueGuard::read($this->redis, $mapped);
         $record = $existing !== null ? $this->decodeStateRecord($existing, $key) : null;
         if ($record !== null && $record->tags !== []) {
             throw new RuntimeException('Atomic replacement requires an untagged record.');

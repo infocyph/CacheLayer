@@ -118,8 +118,7 @@ $hash = AdapterValueNormalizer::nullableString($clusterClient->script($physical,
     ?? throw new RuntimeException('Could not obtain the server identifier for the cached script.');
 $assert($clusterClient->script($physical, 'FLUSH', 'SYNC') === true, 'Could not clear the test cluster script cache.');
 $assert($reader->get($key) === 'live', 'Redis Cluster did not recover a script after NOSCRIPT.');
-$existing = $clusterClient->script($physical, 'EXISTS', $hash);
-$assert(in_array($existing, [[true], [1]], true), 'Redis Cluster fallback did not re-cache the script at its slot owner.');
+$assert(in_array($clusterClient->script($physical, 'EXISTS', $hash), [[true], [1]], true), 'Redis Cluster fallback did not re-cache the script at its slot owner.');
 $writer->delete($key);
 
 $assert($writer->setTagged($key, 'tagged', [$tag], 60), 'Redis Cluster tagged atomic fixture could not be written.');
@@ -227,9 +226,9 @@ if ($replicaPort !== false) {
     }
     $replica = new Redis();
     $assert($replica->connect('127.0.0.1', (int) $replicaPort, 2.0), 'Could not connect to the test replica.');
-    $role = $replica->role();
-    $assert(is_array($role) && ($role[0] ?? null) === 'slave', 'Expected a replica before testing promotion.');
-    $primaryPort = is_array($role) && is_int($role[2] ?? null) ? $role[2] : 0;
+    $role = AdapterValueNormalizer::nullableArray($replica->role());
+    $assert(($role[0] ?? null) === 'slave', 'Expected a replica before testing promotion.');
+    $primaryPort = is_int($role[2] ?? null) ? $role[2] : 0;
     $primary = new Redis();
     $assert($primary->connect('127.0.0.1', $primaryPort, 2.0), 'Could not connect to the original primary.');
     $primaryId = AdapterValueNormalizer::nullableString($primary->rawCommand('CLUSTER', 'MYID'))
@@ -264,10 +263,9 @@ if ($replicaPort !== false) {
     $assert(in_array($replica->rawCommand('CLUSTER', 'FAILOVER'), [true, 'OK'], true), 'The test replica refused graceful promotion.');
     $limit = hrtime(true) + 10_000_000_000;
     do {
-        $role = $replica->role();
-        $formerPrimaryRole = $primary->role();
-        $promoted = is_array($role) && ($role[0] ?? null) === 'master'
-            && is_array($formerPrimaryRole) && ($formerPrimaryRole[0] ?? null) === 'slave';
+        $role = AdapterValueNormalizer::nullableArray($replica->role());
+        $formerPrimaryRole = AdapterValueNormalizer::nullableArray($primary->role());
+        $promoted = ($role[0] ?? null) === 'master' && ($formerPrimaryRole[0] ?? null) === 'slave';
         if ($promoted) {
             break;
         }

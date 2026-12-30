@@ -97,6 +97,12 @@ final class AdapterValueNormalizer
         return $out;
     }
 
+    /** @return array<array-key, mixed>|null */
+    public static function nullableArray(mixed $value): ?array
+    {
+        return is_array($value) ? $value : null;
+    }
+
     public static function nullableString(mixed $value): ?string
     {
         return is_string($value) ? $value : null;

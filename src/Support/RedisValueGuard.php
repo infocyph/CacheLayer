@@ -153,12 +153,12 @@ LUA;
     }
 
     /** @throws \RuntimeException */
-    public static function read(\Redis|\RedisCluster $client, string $key): mixed
+    public static function read(\Redis|\RedisCluster $client, string $key): ?string
     {
         self::assertImmediateCommands($client);
         $client->clearLastError();
-        $value = $client->get($key);
-        if ($value === false && $client->getLastError() !== null) {
+        $value = AdapterValueNormalizer::nullableString($client->get($key));
+        if ($value === null && $client->getLastError() !== null) {
             throw new \RuntimeException('Redis read failed.');
         }
 

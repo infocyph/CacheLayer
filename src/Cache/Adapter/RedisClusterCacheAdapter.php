@@ -363,7 +363,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         $cluster = $this->cluster;
         if ($cluster instanceof \RedisCluster && !$atomic && $this->strictBackendErrors
             && !RedisValueGuard::usesImmediateRawCommands($cluster)) {
-            return array_map(static fn(string $key): mixed => RedisValueGuard::read($cluster, $key), $keys);
+            return array_map(static fn(string $key): ?string => RedisValueGuard::read($cluster, $key), $keys);
         }
         if ($this->requiresValidRecords || (($atomic || $this->strictBackendErrors) && $cluster instanceof \RedisCluster)) {
             return AdapterValueNormalizer::requireBatch(
