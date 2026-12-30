@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Support;
 
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use ReflectionMethod;
 
 /** @internal */
 final class MemcachedValueGuard
@@ -19,6 +20,26 @@ final class MemcachedValueGuard
         }
 
         return is_string($token) && preg_match('/^[0-9]{1,20}$/D', $token) === 1 ? $token : null;
+    }
+
+    public static function compareAndSwap(
+        \Memcached $client,
+        string|int|float $token,
+        string $key,
+        string $value,
+        int $expiration,
+    ): bool {
+        if (!is_string($token)) {
+            return $client->cas($token, $key, $value, $expiration);
+        }
+
+        $method = new ReflectionMethod($client, 'cas');
+        $nativeType = $method->getParameters()[0]->getType()?->__toString();
+        $supportsDecimalTokens = $nativeType === 'mixed' || str_contains($nativeType ?? '', 'string')
+            || ($nativeType === null && !$method->isInternal());
+
+        // A float-only extension cannot compare a full-width decimal token exactly.
+        return $supportsDecimalTokens && $method->getClosure($client)($token, $key, $value, $expiration) === true;
     }
 
     /** @throws CacheInvalidArgumentException */
@@ -57,7 +78,7 @@ final class MemcachedValueGuard
         }
 
         $cas = self::casToken($entry['cas'] ?? null);
-        if ($cas === null || !$client->cas($cas, $key, $replacement, $expiration)) {
+        if ($cas === null || !self::compareAndSwap($client, $cas, $key, $replacement, $expiration)) {
             $latest = $client->get($key);
 
             return is_string($latest) ? $latest : false;

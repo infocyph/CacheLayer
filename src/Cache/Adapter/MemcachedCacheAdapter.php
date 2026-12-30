@@ -85,7 +85,8 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             $this->namespaceGeneration(),
         );
 
-        return $this->atomicMutationResult($this->client->cas(
+        return $this->atomicMutationResult(MemcachedValueGuard::compareAndSwap(
+            $this->client,
             $extended['cas'],
             $mapped,
             $replacementBlob,
@@ -115,7 +116,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             return $this->genericMiss($key);
         }
 
-        if (!$this->atomicMutationResult($this->client->cas($extended['cas'], $mapped, self::ATOMIC_TOMBSTONE, 1))) {
+        if (!$this->atomicMutationResult(MemcachedValueGuard::compareAndSwap($this->client, $extended['cas'], $mapped, self::ATOMIC_TOMBSTONE, 1))) {
             return $this->genericMiss($key);
         }
 
@@ -166,7 +167,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             return false;
         }
 
-        return $this->atomicMutationResult($this->client->cas($extended['cas'], $mapped, $blob, MemcachedValueGuard::expiration($ttl)));
+        return $this->atomicMutationResult(MemcachedValueGuard::compareAndSwap($this->client, $extended['cas'], $mapped, $blob, MemcachedValueGuard::expiration($ttl)));
     }
 
     #[\Override]

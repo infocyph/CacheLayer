@@ -75,7 +75,7 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
             return false;
         }
 
-        return $this->memcached->cas($casToken, $handle->key, $handle->token, $ttlSeconds);
+        return MemcachedValueGuard::compareAndSwap($this->memcached, $casToken, $handle->key, $handle->token, $ttlSeconds);
     }
 
     #[\Override]
@@ -91,7 +91,8 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
                 return;
             }
 
-            $this->memcached->cas(
+            MemcachedValueGuard::compareAndSwap(
+                $this->memcached,
                 $casToken,
                 $lock->key,
                 self::RELEASED_PREFIX . bin2hex(random_bytes(16)),
@@ -122,6 +123,6 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
 
         $cas = MemcachedValueGuard::casToken($entry['cas'] ?? null);
 
-        return $cas !== null && $this->memcached->cas($cas, $key, $token, $ttl);
+        return $cas !== null && MemcachedValueGuard::compareAndSwap($this->memcached, $cas, $key, $token, $ttl);
     }
 }
