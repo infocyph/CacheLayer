@@ -17,8 +17,10 @@ Cache policies
   Standalone Redis and Valkey can limit expiring commands per pipeline and use
   the native script cache. See :doc:`adapters/redis` for the ACL requirements.
   :doc:`adapters/redis-cluster` documents same-slot script caching and promotion.
+  Native Redis Cluster caches and counters require phpredis 6.3.0 or later.
   Strict Redis-compatible and Memcached reads report native read failures.
-  Strict signed Memcached operations preserve records they reject.
+  Strict signed Memcached, APCu, System V, MongoDB, and ScyllaDB operations
+  preserve records they reject.
 * Process-local array storage can bound retained entries, encoded bytes,
   and tag generations. Bounded array caches support opt-in least-recently-used
   eviction and reclaim expired records during writes. Entry-bounded caches

@@ -138,4 +138,19 @@ final class RedisNativeFailureTest extends TestCase
             ->and(fn (): mixed => $atomic->getAndDelete('failure'))->toThrow(CacheBackendException::class);
     }
 
+    /** @throws \Throwable */
+    public function testAtomicConsumeDoesNotReplayAnUnknownWrite(): void
+    {
+        $nativeDetail = 'private fixture endpoint';
+        $client = $this->createMock(Redis::class);
+        $client->expects(self::once())->method('eval')->willThrowException(new \RedisException($nativeDetail));
+        $cache = Cache::redis('ambiguous-write', client: $client, options: new CacheOptions(failOpen: false, detailedMetrics: true));
+        $atomic = $cache->atomic() ?? throw new RuntimeException('Atomic capability required.');
+
+        expect(fn(): mixed => $atomic->getAndDelete('key', 'missing'))->toThrow(CacheBackendException::class, 'Cache backend operation failed.');
+        $metrics = $cache->exportMetrics();
+        self::assertSame(1, $metrics['redis']['backend_failure'] ?? 0);
+        self::assertStringNotContainsString($nativeDetail, json_encode($metrics, JSON_THROW_ON_ERROR));
+    }
+
 }

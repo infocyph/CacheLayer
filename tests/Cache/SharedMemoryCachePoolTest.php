@@ -26,6 +26,18 @@ test('shared memory adapter shares values across instances', function () {
     $a->clear();
 });
 
+test('System V signed operations preserve rejected native records', function (): void {
+    $legacy = Cache::sharedMemory('shm-authentication-tests', segmentSize: 1_048_576);
+    $strict = Cache::sharedMemory('shm-authentication-tests', segmentSize: 1_048_576, options: new CacheOptions(failOpen: false, integrityKey: random_bytes(32)));
+    $legacy->clear();
+
+    try {
+        \Infocyph\CacheLayer\Tests\Support\CacheFixture::assertRejectedNativeState($legacy, $strict);
+    } finally {
+        $legacy->clear();
+    }
+});
+
 test('shared memory adapter uses private filesystem and segment permissions', function () {
     $adapter = new SharedMemoryCacheAdapter('shm-security-tests');
     $reflection = new ReflectionClass($adapter);

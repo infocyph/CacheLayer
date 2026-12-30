@@ -6,6 +6,7 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\Adapter\PdoCacheSchema;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\Lock\PdoLockProvider;
 use Infocyph\CacheLayer\Cluster\Event\InvalidationEvent;
 use Infocyph\CacheLayer\Cluster\Transport\Pdo\PdoInvalidationSchema;
 use Infocyph\CacheLayer\Cluster\Transport\Pdo\PdoInvalidationTransport;
@@ -139,6 +140,36 @@ $connectOrderingBackend = static function (array $backend): PDO {
 
     return new PDO($dsn, $user, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 };
+
+test('native PDO lock loss cannot release a replacement from another session', function () use ($backends, $orderingBackends, $connectOrderingBackend): void {
+    foreach ($orderingBackends() + $backends() as $driver => $credentials) {
+        $ownerSession = $connectOrderingBackend($credentials);
+        $peerSession = $connectOrderingBackend($credentials);
+        $owner = PdoLockProvider::strict($ownerSession);
+        $peer = PdoLockProvider::strict($peerSession);
+        $key = 'lease-loss-' . bin2hex(random_bytes(8));
+        $old = $owner->acquire($key, 0.0) ?? throw new RuntimeException('Could not acquire the original advisory lock.');
+        $replacement = null;
+
+        try {
+            expect($owner->refresh($old, 30.0))->toBeTrue()
+                ->and($peer->acquire($key, 0.0))->toBeNull();
+            $unlock = $driver === 'pgsql'
+                ? $ownerSession->prepare('SELECT pg_advisory_unlock_all()')
+                : $ownerSession->prepare('SELECT RELEASE_LOCK(:key)');
+            if ($unlock === false || !$unlock->execute($driver === 'pgsql' ? [] : [':key' => $old->key])) {
+                throw new RuntimeException('Could not relinquish the fixture advisory lock.');
+            }
+            $replacement = $peer->acquire($key, 0.0) ?? throw new RuntimeException('Could not acquire the replacement advisory lock.');
+            $owner->release($old);
+            expect($owner->refresh($old, 30.0))->toBeFalse()
+                ->and($peer->refresh($replacement, 30.0))->toBeTrue();
+        } finally {
+            $owner->release($old);
+            $peer->release($replacement);
+        }
+    }
+});
 
 $resetInvalidationSchema = static function (PDO $pdo): void {
     $pdo->exec('DROP TABLE IF EXISTS cachelayer_invalidation_events');

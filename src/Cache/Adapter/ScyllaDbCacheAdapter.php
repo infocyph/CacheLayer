@@ -15,7 +15,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
 {
     use ScyllaAtomicOperations;
 
-    private const int WRITE_BATCH_SIZE = 50;
+    private const int BATCH_SIZE = 50;
 
     private readonly string $metadataTable;
 
@@ -116,7 +116,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         if ($this->atomicMode) {
             return array_all($keys, $this->deleteItem(...));
         }
-        foreach (CacheInput::groupByBucket($keys, $this->bucketCount) as $bucket => $group) {
+        foreach ($this->bucketBatches($keys) as $bucket => $group) {
             $marks = implode(',', array_fill(0, count($group), '?'));
             $this->executeCql(
                 "DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey IN ({$marks})",
@@ -150,11 +150,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
 
         $payload = ScyllaValueNormalizer::string($row['payload'] ?? null);
 
-        return $this->genericFromBlobWithInvalidator(
-            $key,
-            $payload,
-            static fn(): bool => true,
-        );
+        return $this->genericFromStateBlob($key, $payload ?? false);
     }
 
     /**
@@ -193,12 +189,13 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
      * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     #[\Override]
     public function multiFetch(array $keys): array
     {
         $items = [];
-        foreach (CacheInput::groupByBucket($keys, $this->bucketCount) as $bucket => $group) {
+        foreach ($this->bucketBatches($keys) as $bucket => $group) {
             $items += $this->fetchBucketItems($bucket, $group);
         }
 
@@ -214,7 +211,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
     public function readTagGenerations(array $tags): array
     {
         $generations = [];
-        foreach (CacheInput::groupByBucket($tags, $this->bucketCount) as $bucket => $group) {
+        foreach ($this->bucketBatches($tags) as $bucket => $group) {
             $marks = implode(',', array_fill(0, count($group), '?'));
             $rows = $this->queryRows(
                 "SELECT tag, generation FROM {$this->metadataTable} "
@@ -310,7 +307,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
             return false;
         }
         foreach ($active as $bucket => $group) {
-            foreach (array_chunk($group, self::WRITE_BATCH_SIZE) as $chunk) {
+            foreach (array_chunk($group, self::BATCH_SIZE) as $chunk) {
                 $this->saveBucket($bucket, $chunk);
             }
         }
@@ -349,6 +346,19 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         }
 
         return $value;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return \Generator<int, list<string>>
+     */
+    private function bucketBatches(array $keys): \Generator
+    {
+        foreach (CacheInput::groupByBucket($keys, $this->bucketCount) as $bucket => $group) {
+            foreach (array_chunk($group, self::BATCH_SIZE) as $batch) {
+                yield $bucket => $batch;
+            }
+        }
     }
 
     /**
@@ -427,6 +437,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     private function fetchBucketItems(int $bucket, array $keys): array
     {
@@ -447,11 +458,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         $items = [];
         foreach ($keys as $key) {
             $row = $byKey[$this->mapData($key)] ?? null;
-            $payload = is_array($row) ? ScyllaValueNormalizer::string($row['payload'] ?? null) : null;
-            $record = $payload === null ? null : $this->decodeRecordFromBlob($payload, $key);
-            $items[$key] = $record === null
-                ? $this->genericMiss($key)
-                : $this->genericItemFromRecord($key, $record);
+            $items[$key] = $this->genericFromStateBlob($key, $row === null ? null : (ScyllaValueNormalizer::string($row['payload'] ?? null) ?? false));
         }
 
         return $items;

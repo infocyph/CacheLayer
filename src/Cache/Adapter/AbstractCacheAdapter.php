@@ -341,6 +341,22 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
      * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
+    protected function genericFromStateBlob(string $key, string|false|null $blob): CacheItem
+    {
+        $pending = $this->deferredRead($key);
+        if ($pending !== null) {
+            return $pending;
+        }
+
+        $record = $blob === null ? null : $this->decodeStateRecord($blob, $key);
+
+        return $record === null ? $this->genericMiss($key) : $this->genericItemFromRecord($key, $record);
+    }
+
+    /**
+     * @throws CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     protected function genericItemFromRecord(string $key, CacheRecord $record): CacheItem
     {
         $pending = $this->deferredRead($key);

@@ -84,15 +84,7 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
         $success = false;
         $raw = apcu_fetch($apcuKey, $success);
 
-        if ($success && is_string($raw)) {
-            $item = $this->hitItemFromBlob($key, $raw);
-            if ($item instanceof CacheItem) {
-                return $item;
-            }
-
-        }
-
-        return $this->genericMiss($key);
+        return $this->genericFromStateBlob($key, $success ? (is_string($raw) ? $raw : false) : null);
     }
 
     /**
@@ -145,12 +137,10 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
         }
 
         $items = [];
-        foreach ($keys as $k) {
-            if ($this->appendFetchedHit($items, $k, $raw)) {
-                continue;
-            }
-
-            $items[$k] = $this->genericMiss($k);
+        foreach ($keys as $key) {
+            $mapped = $this->map($key);
+            $blob = array_key_exists($mapped, $raw) ? (AdapterValueNormalizer::nullableString($raw[$mapped]) ?? false) : null;
+            $items[$key] = $this->genericFromStateBlob($key, $blob);
         }
 
         return $items;
@@ -228,32 +218,6 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
             : $this->storeTagGenerationsUnlocked($generations);
     }
 
-    /**
-     * @param array $items The items argument.
-     * @param string $key The key argument.
-     * @param array $raw The raw argument.
-     * @phpstan-param array<string, CacheItem> $items
-     * @phpstan-param array<mixed> $raw
-     * @throws CacheInvalidArgumentException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
-     */
-    private function appendFetchedHit(array &$items, string $key, array $raw): bool
-    {
-        $mapped = $this->map($key);
-        if (!isset($raw[$mapped]) || !is_string($raw[$mapped])) {
-            return false;
-        }
-
-        $item = $this->hitItemFromBlob($key, $raw[$mapped]);
-        if ($item instanceof CacheItem) {
-            $items[$key] = $item;
-
-            return true;
-        }
-
-        return false;
-    }
-
     private function clearUnlocked(): bool
     {
         $cleared = $this->deleteMappedKeys($this->listKeys());
@@ -291,20 +255,6 @@ class ApcuCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomic
         $failed = apcu_delete($keys);
 
         return $failed === [] || apcu_exists($failed) === [];
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
-     */
-    private function hitItemFromBlob(string $key, string $blob): ?CacheItem
-    {
-        $record = $this->decodeRecordFromBlob($blob, $key);
-        if ($record === null) {
-            return null;
-        }
-
-        return $this->genericItemFromRecord($key, $record);
     }
 
     /**

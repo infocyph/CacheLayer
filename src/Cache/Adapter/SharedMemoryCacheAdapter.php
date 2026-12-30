@@ -198,11 +198,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             },
         );
 
-        return $this->genericFromBlobWithInvalidator(
-            $key,
-            $blob,
-            static fn(): bool => true,
-        );
+        return $this->genericFromStateBlob($key, $blob);
     }
 
     /**
@@ -339,7 +335,10 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
         return $segment;
     }
 
-    /** @param array<string, string> $store */
+    /**
+     * @param array<string, string> $store
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
     private function cachedRecord(array $store, string $key, string $mapped): ?CacheRecord
     {
         $blob = $store[$mapped] ?? null;
@@ -347,7 +346,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             return null;
         }
 
-        $record = $this->decodeRecordFromBlob($blob, $key);
+        $record = $this->decodeStateRecord($blob, $key);
 
         return $record instanceof CacheRecord && $this->recordTagsAreCurrent($record, $store)
             ? $record
@@ -366,7 +365,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             return $this->genericMiss($key);
         }
 
-        $record = $this->decodeRecordFromBlob($blob, $key);
+        $record = $this->decodeStateRecord($blob, $key);
         unset($store[$mapped]);
         if (!$this->store($store, $previous)) {
             throw new RuntimeException('Unable to persist shared-memory atomic consume.');
@@ -412,6 +411,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     private function fetchStoredItems(array $keys): array
     {
@@ -420,10 +420,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
         foreach ($keys as $key) {
             $mapped = $this->map($key);
             $blob = $store[$mapped] ?? null;
-            $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
-            $items[$key] = $record === null
-                ? $this->genericMiss($key)
-                : $this->genericItemFromRecord($key, $record);
+            $items[$key] = $this->genericFromStateBlob($key, $blob);
         }
 
         return $items;

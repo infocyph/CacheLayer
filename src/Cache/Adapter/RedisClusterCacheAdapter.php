@@ -35,12 +35,10 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         bool $persistent = false,
         ?object $client = null,
     ) {
-        if ($client === null) {
-            if (!class_exists(\RedisCluster::class)) {
-                throw new RuntimeException('phpredis RedisCluster support is not loaded');
-            }
-            $client = new \RedisCluster(null, $seeds, $timeout, $readTimeout, $persistent);
+        if ($client === null || $client instanceof \RedisCluster) {
+            RedisValueGuard::assertClusterDriver();
         }
+        $client ??= new \RedisCluster(null, $seeds, $timeout, $readTimeout, $persistent);
         foreach (['del', 'eval', 'exists', 'get', 'mget', 'mset', 'multi', 'set', 'setex'] as $method) {
             if (!method_exists($client, $method)) {
                 throw new RuntimeException("Redis Cluster client must expose {$method}().");

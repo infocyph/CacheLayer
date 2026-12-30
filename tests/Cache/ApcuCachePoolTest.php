@@ -39,6 +39,13 @@ afterEach(function (): void {
     apcu_clear_cache();
 });
 
+test('APCu signed operations preserve rejected native records', function (): void {
+    $legacy = Cache::apcu('apcu-authentication', atomicMode: true);
+    $strict = Cache::apcu('apcu-authentication', new CacheOptions(failOpen: false, integrityKey: random_bytes(32)), atomicMode: true);
+
+    \Infocyph\CacheLayer\Tests\Support\CacheFixture::assertRejectedNativeState($legacy, $strict);
+});
+
 /* ─── convenience get()/set() ─────────────────────────────────────── */
 test('convenience set() and get() (apcu)', function () use (&$apcuFixtureCache): void {
     expect($apcuFixtureCache->get('nope'))->toBeNull()

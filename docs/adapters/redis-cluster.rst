@@ -10,7 +10,7 @@ Factory:
 
 Requirements:
 
-* RedisCluster support via ``ext-redis``, or
+* RedisCluster support via phpredis 6.3.0 or later, or
 * injected client exposing ``get``, ``set``, ``setex``, ``del``, ``exists``,
   ``incr``, ``mget``, ``mset``, and ``eval``
 
@@ -66,14 +66,20 @@ additional key prefixes disabled. Other tag sets are rejected before the
 resolver runs. The bucket generation, lease owner, and tag generations are
 checked together in the publishing script. A peer write, delete, clear, or
 tag invalidation revokes the older publication. Use one consistent group of
-peers across deployment changes. The native smoke verifies graceful promotion
-after a replica acknowledges the reservation. A connection opened after the
-role change checks the lease and tag generations on the promoted primary
-before publishing. In the Redis 8.10 fixture, phpredis 6.2.0 could terminate
-the PHP process when a pre-promotion connection followed the first redirect.
-Hosts using that combination can reopen connections once Redis reports the
-new roles. Durability of unacknowledged writes during abrupt failover depends
-on Redis replication.
+peers across deployment changes. The native smoke keeps the connection open
+through graceful promotion and primary shutdown. Each seed must advertise
+the replica in its slot map before the client opens. If phpredis reports
+incomplete master data, open a client against the converged topology.
+After the replica has
+acknowledged a reservation, the promoted primary rechecks the lease and tag
+generations before publishing. Durability of unacknowledged writes during
+abrupt failover depends on Redis replication.
+
+Native cache and counter construction reject phpredis versions older than
+6.3.0 because phpredis 6.2.0 can terminate the PHP process during redirection
+after promotion. A transport failure during a mutation can hide a committed
+write. Strict mode reports a backend exception and CacheLayer avoids replaying
+the mutation. A confirmed ``NOSCRIPT`` is safe to reload and execute.
 
 With ``failOpen: false`` and an integrity key, conditional operations reject
 invalid records before replacing or consuming them. A namespace that contains

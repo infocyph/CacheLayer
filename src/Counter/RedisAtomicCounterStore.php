@@ -105,8 +105,11 @@ LUA;
         }
 
         try {
+            if ($client instanceof \RedisCluster) {
+                RedisValueGuard::assertClusterDriver();
+            }
             $this->namespace = CacheInput::namespace($namespace);
-        } catch (CacheInvalidArgumentException $failure) {
+        } catch (CacheInvalidArgumentException|\RuntimeException $failure) {
             throw new AtomicCounterException($failure->getMessage(), 0, $failure);
         }
     }

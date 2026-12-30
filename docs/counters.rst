@@ -53,7 +53,7 @@ Valkey uses the same Redis-compatible client contract:
 
    $counters = AtomicCounters::valkey('rate-limits', 'valkey://127.0.0.1:6379');
 
-With Redis Cluster, pass the host-configured ``RedisCluster`` connection to
+With Redis Cluster and phpredis 6.3.0 or later, pass the host-configured ``RedisCluster`` connection to
 ``AtomicCounters::redisCluster($client, 'rate-limits')``. Each counter acts on
 one key in its primary's hash slot. The host chooses topology, timeouts, and
 authentication. A lost response leaves the outcome uncertain. Retrying an

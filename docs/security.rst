@@ -29,6 +29,11 @@ Implemented Hardening
   serialized record before compression or after expansion. A finite limit
   bounds gzip expansion before deserialization. Setting the limit to
   ``null`` removes these byte checks.
+  Drivers that return a complete value may allocate it before the codec checks
+  its size. Set server message and item limits, driver timeouts, and service
+  memory limits for the storage and connection in use. Optional
+  ``maxBatchKeys`` limits the number of submitted keys. File and streamed PDO
+  reads can check length before reading the complete payload.
 * Compression is used when the gzip marker and Base64 representation take
   fewer bytes than the plain record. Readers accept the existing version-2
   plain and gzip records and the identity-bound signed envelope.
@@ -161,6 +166,10 @@ a preconfigured client when an application needs TLS, different timeouts,
 retry settings, or a custom socket context. Configure certificate validation
 on that client.
 
+Backend failure metrics count fixed operations and adapter types. When an
+exception includes a driver error as its cause, keep that cause in trusted
+diagnostics and use the public cache exception message in client responses.
+
 Recommended Production Profile
 ------------------------------
 
@@ -188,11 +197,12 @@ or an eventually consistent cache for monotonic authentication state. The
 capability API exposes CacheLayer's effective local policy; deployment topology
 such as replica routing remains the application's responsibility.
 
-Array, file, PHP-file, PDO, Node SQLite, standalone Redis, and Valkey caches
-configured with both payload integrity and ``failOpen: false`` report a rejected
-stored record as a backend error. Genuine misses and valid expired entries use
-ordinary miss semantics. Conditional claims preserve a rejected record, and
-atomic consumption verifies the record before deleting it. A live Node SQLite
+Array, file, PHP-file, PDO, Node SQLite, Redis, Valkey, Memcached, APCu,
+System V shared memory, MongoDB, and ScyllaDB can report rejected stored records
+as backend errors when configured with both payload integrity and
+``failOpen: false``. Genuine misses and valid expired entries use ordinary
+miss semantics. Conditional claims preserve a rejected record, and atomic
+consumption verifies the record before deleting it. A live Node SQLite
 resolver reservation also rejects strict signed reads and conditional mutations
 until publication or removal. On standalone Redis and Valkey, if another writer
 changes the record during consumption, the operation reports a backend error and

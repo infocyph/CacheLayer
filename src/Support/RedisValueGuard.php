@@ -66,6 +66,15 @@ LUA;
     private static array $scriptHashes = [];
 
     /** @throws \RuntimeException */
+    public static function assertClusterDriver(): void
+    {
+        $version = phpversion('redis');
+        if ($version === false || version_compare($version, '6.3.0', '<')) {
+            throw new \RuntimeException('Native Redis Cluster requires phpredis 6.3.0 or newer for failover.');
+        }
+    }
+
+    /** @throws \RuntimeException */
     public static function assertImmediateCommands(\Redis|\RedisCluster $client): void
     {
         if ($client->getMode() !== \Redis::ATOMIC) {

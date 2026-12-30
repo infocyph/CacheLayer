@@ -28,7 +28,7 @@ trait ScyllaAtomicOperations
         if ($row === null) {
             return false;
         }
-        $record = $this->decodeRecordFromBlob($row, $key);
+        $record = $this->decodeStateRecord($row, $key);
         if (!$record instanceof CacheRecord || $record->tags !== [] || $record->value !== $expected) {
             return false;
         }
@@ -48,12 +48,15 @@ trait ScyllaAtomicOperations
             if ($row === null) {
                 return $this->genericMiss($key);
             }
-            $record = $this->decodeRecordFromBlob($row, $key);
+            $record = $this->decodeStateRecord($row, $key);
+            if ($record instanceof CacheRecord && $record->tags !== []) {
+                return $this->genericMiss($key);
+            }
             if ($this->atomicApplied(
                 "DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey = ? IF payload = ?",
                 [...$this->atomicIdentity($key), OptionalCassandra::blob($row)],
             )) {
-                return $record instanceof CacheRecord && $record->tags === []
+                return $record instanceof CacheRecord
                     ? $this->genericItemFromRecord($key, $record) : $this->genericMiss($key);
             }
         }
@@ -122,7 +125,7 @@ trait ScyllaAtomicOperations
         if ($row === null) {
             return null;
         }
-        if ($this->decodeRecordFromBlob($row, $item->getKey()) instanceof CacheRecord) {
+        if ($this->decodeStateRecord($row, $item->getKey()) instanceof CacheRecord) {
             return false;
         }
 

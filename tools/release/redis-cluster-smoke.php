@@ -20,6 +20,8 @@ use Infocyph\CacheLayer\Support\RedisValueGuard;
 use InvalidArgumentException;
 use Redis;
 use RedisCluster;
+use RedisClusterException;
+use RedisException;
 use RuntimeException;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -38,13 +40,41 @@ if (count($seeds) < 3) {
     throw new RuntimeException('Real Redis Cluster verification requires at least three seeds.');
 }
 
-$cache = Cache::redisCluster('release-cluster', $seeds);
 $assert = static function (bool $condition, string $message): void {
     if (!$condition) {
         throw new RuntimeException($message);
     }
 };
 
+$rawReplicaPort = getenv('CACHELAYER_REDIS_CLUSTER_REPLICA_PORT');
+$replicaPort = null;
+if ($rawReplicaPort !== false) {
+    if (preg_match('/^[0-9]{1,5}$/D', $rawReplicaPort) !== 1 || (int) $rawReplicaPort < 1 || (int) $rawReplicaPort > 65_535) {
+        throw new InvalidArgumentException('Invalid loopback Redis Cluster replica port.');
+    }
+    $replicaPort = (int) $rawReplicaPort;
+    $deadline = hrtime(true) + 20_000_000_000;
+    foreach ($seeds as $seed) {
+        $endpoint = parse_url('tcp://' . $seed);
+        if ($endpoint === false || !isset($endpoint['host'], $endpoint['port'])) {
+            throw new InvalidArgumentException('A Redis Cluster seed must include a host and port.');
+        }
+        $probe = new Redis();
+        $assert($probe->connect($endpoint['host'], $endpoint['port'], 2.0), 'Could not inspect a Redis Cluster seed.');
+        do {
+            $slots = AdapterValueNormalizer::nullableArray($probe->rawCommand('CLUSTER', 'SLOTS')) ?? [];
+            $known = array_any($slots, static fn(mixed $slot): bool => is_array($slot)
+                && array_any(array_slice($slot, 3), static fn(mixed $node): bool => is_array($node) && ($node[1] ?? null) === $replicaPort));
+            if ($known) {
+                break;
+            }
+            usleep(50_000);
+        } while (hrtime(true) < $deadline);
+        $assert($known, 'The replica was missing from a Redis Cluster seed slot map.');
+    }
+}
+
+$cache = Cache::redisCluster('release-cluster', $seeds);
 $values = [];
 for ($index = 0; $index < 64; ++$index) {
     $values['key-' . $index] = 'value-' . $index;
@@ -219,13 +249,10 @@ try {
 $assert($rejected, 'Redis Cluster counter treated a wrong-type reply as a miss.');
 $assert($counters->delete('wrong-type'), 'The wrong-type fixture could not be deleted.');
 
-$replicaPort = getenv('CACHELAYER_REDIS_CLUSTER_REPLICA_PORT');
-if ($replicaPort !== false) {
-    if (preg_match('/^[0-9]{1,5}$/D', $replicaPort) !== 1 || (int) $replicaPort < 1 || (int) $replicaPort > 65_535) {
-        throw new InvalidArgumentException('Invalid loopback Redis Cluster replica port.');
-    }
+if ($replicaPort !== null) {
+    $abrupt = getenv('CACHELAYER_REDIS_CLUSTER_PROMOTION') === 'abrupt';
     $replica = new Redis();
-    $assert($replica->connect('127.0.0.1', (int) $replicaPort, 2.0), 'Could not connect to the test replica.');
+    $assert($replica->connect('127.0.0.1', $replicaPort, 2.0), 'Could not connect to the test replica.');
     $role = AdapterValueNormalizer::nullableArray($replica->role());
     $assert(($role[0] ?? null) === 'slave', 'Expected a replica before testing promotion.');
     $primaryPort = is_int($role[2] ?? null) ? $role[2] : 0;
@@ -235,7 +262,7 @@ if ($replicaPort !== false) {
         ?? throw new RuntimeException('Could not identify the original primary.');
 
     $namespace = 'release-cluster-promotion';
-    $promotionOptions = new CacheOptions(failOpen: false, integrityKey: random_bytes(32), redisScriptCache: true);
+    $promotionOptions = new CacheOptions(failOpen: false, integrityKey: random_bytes(32), redisScriptCache: true, rememberLockLeaseSeconds: 45.0);
     $beforePool = new RedisClusterCacheAdapter($namespace, client: $clusterClient);
     $before = new Cache($beforePool, options: $promotionOptions, namespace: $namespace);
     $promotionKey = null;
@@ -260,29 +287,43 @@ if ($replicaPort !== false) {
         ?? throw new RuntimeException('The reservation was not stored on the original primary.');
     $replicated = AdapterValueNormalizer::intOrZero($clusterClient->rawCommand($physicalKey, 'WAIT', 1, 5_000));
     $assert($replicated >= 1, 'The reservation was not acknowledged by the replica.');
-    $assert(in_array($replica->rawCommand('CLUSTER', 'FAILOVER'), [true, 'OK'], true), 'The test replica refused graceful promotion.');
-    $limit = hrtime(true) + 10_000_000_000;
+    if ($abrupt) {
+        try {
+            $primary->rawCommand('SHUTDOWN', 'NOSAVE');
+        } catch (RedisException) {
+            // A stopped primary can close the socket before returning a response.
+        }
+    } else {
+        $assert(in_array($replica->rawCommand('CLUSTER', 'FAILOVER'), [true, 'OK'], true), 'The test replica refused graceful promotion.');
+    }
+    $limit = hrtime(true) + 25_000_000_000;
     do {
         $role = AdapterValueNormalizer::nullableArray($replica->role());
-        $formerPrimaryRole = AdapterValueNormalizer::nullableArray($primary->role());
-        $promoted = ($role[0] ?? null) === 'master' && ($formerPrimaryRole[0] ?? null) === 'slave';
+        $clusterInfo = AdapterValueNormalizer::nullableString($replica->rawCommand('CLUSTER', 'INFO'));
+        $formerPrimaryRole = $abrupt ? null : AdapterValueNormalizer::nullableArray($primary->role());
+        $promoted = ($role[0] ?? null) === 'master' && str_starts_with($clusterInfo ?? '', 'cluster_state:ok')
+            && ($abrupt || ($formerPrimaryRole[0] ?? null) === 'slave');
         if ($promoted) {
-            break;
+            try {
+                $promoted = $clusterClient->get($physicalKey) === $marker;
+            } catch (RedisClusterException) {
+                $promoted = false;
+            }
+            if ($promoted) {
+                break;
+            }
         }
         usleep(25_000);
     } while (hrtime(true) < $limit);
-    $assert($promoted, 'The native Redis Cluster roles did not settle after promotion.');
+    $assert($promoted, 'The retained connection did not reach the promoted primary before the deadline.');
     $assert($replica->get($physicalKey) === $marker, 'The promoted primary lost the acknowledged reservation.');
-    // Open a fresh native connection after the host observes the role change.
-    $afterPool = new RedisClusterCacheAdapter($namespace, $seeds);
-    $after = new Cache($afterPool, options: $promotionOptions, namespace: $namespace);
-    $assert($after->invalidateTag($promotionKey), 'Tag invalidation failed on the promoted primary.');
-    $stale = new CacheItem($afterPool, $promotionKey)->set('before-promotion')->setTagGenerations($reservation['tags']);
-    $afterPool->publishFenced($stale, $reservation);
+    $assert($before->invalidateTag($promotionKey), 'Tag invalidation failed on the promoted primary.');
+    $stale = new CacheItem($beforePool, $promotionKey)->set('before-promotion')->setTagGenerations($reservation['tags']);
+    $beforePool->publishFenced($stale, $reservation);
     $assert($replica->get($physicalKey) === $marker, 'Publication replaced the reservation after tag invalidation on the promoted primary.');
-    $assert($after->delete($promotionKey), 'Could not remove the old reservation after promotion.');
-    $assert($after->rememberFenced($promotionKey, static fn(): string => 'promoted', ttl: 60, tags: [$promotionKey]) === 'promoted', 'A new resolver could not publish after promotion.');
-    $assert($after->get($promotionKey) === 'promoted', 'The published result was unreadable after promotion.');
+    $beforePool->releaseFenced($promotionKey, $reservation);
+    $assert($before->rememberFenced($promotionKey, static fn(): string => 'promoted', ttl: 60, tags: [$promotionKey]) === 'promoted', 'A new resolver could not publish after promotion.');
+    $assert($before->get($promotionKey) === 'promoted', 'The published result was unreadable after promotion.');
 }
 
 fwrite(STDOUT, "CacheLayer real Redis Cluster smoke passed.\n");

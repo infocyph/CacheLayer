@@ -88,10 +88,8 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         }
 
         $id = $this->mapData($key);
-        $row = AdapterValueNormalizer::fromJsonOrArrayLike(
-            $this->collection->findOne(['_id' => $id]),
-        );
-        if (!is_array($row) || !array_key_exists('payload', $row)) {
+        $row = $this->readRow($id);
+        if ($row === null) {
             return false;
         }
 
@@ -108,19 +106,34 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return AdapterValueNormalizer::mongoWriteCount($result, 'getMatchedCount') === 1;
     }
 
-    /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
+    /** @throws Throwable */
     #[\Override]
     public function atomicGetAndDelete(string $key): CacheItemInterface
     {
         $this->discardDeferredKey($key);
 
-        $document = $this->collection->findOneAndDelete(['_id' => $this->mapData($key)]);
-        $row = AdapterValueNormalizer::fromJsonOrArrayLike($document);
-        $record = is_array($row) ? $this->recordFromRow($key, $row) : null;
+        $id = $this->mapData($key);
+        $row = $this->requiresValidRecords
+            ? $this->readRow($id)
+            : AdapterValueNormalizer::fromJsonOrArrayLike($this->callOne('findOneAndDelete', ['_id' => $id]));
+        if ($row === null) {
+            return $this->genericMiss($key);
+        }
+        $record = $this->decodeRow($key, $row);
+        if ($record === null) {
+            return $this->genericMiss($key);
+        }
+        if ($this->requiresValidRecords) {
+            $deleted = AdapterValueNormalizer::mongoWriteCount(
+                $this->callOne('deleteOne', ['_id' => $id, 'payload' => $row['payload']]),
+                'getDeletedCount',
+            );
+            if ($deleted === 0) {
+                return $this->genericMiss($key);
+            }
+        }
 
-        return $record instanceof CacheRecord
+        return $this->tagSnapshotIsCurrent($record->tags)
             ? $this->genericItemFromRecord($key, $record)
             : $this->genericMiss($key);
     }
@@ -164,11 +177,15 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return true;
     }
 
+    /**
+     * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function deleteItem(string $key): bool
     {
         $this->discardDeferredKey($key);
-        $this->collection->deleteOne(['_id' => $this->mapData($key)]);
+        $this->callOne('deleteOne', ['_id' => $this->mapData($key)]);
 
         return true;
     }
@@ -194,24 +211,14 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws RuntimeException
      */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
-        $doc = $this->collection->findOne(['_id' => $this->mapData($key)]);
-        $row = AdapterValueNormalizer::fromJsonOrArrayLike($doc);
+        $row = $this->readRow($this->mapData($key));
 
-        if ($row === null) {
-            return $this->genericMiss($key);
-        }
-
-        $payload = $this->binaryString($row['payload'] ?? null);
-
-        return $this->genericFromBlobWithInvalidator(
-            $key,
-            $payload,
-            static fn(): bool => true,
-        );
+        return $this->genericFromStateBlob($key, $row === null ? null : ($this->binaryString($row['payload'] ?? null) ?? false));
     }
 
     /**
@@ -269,12 +276,7 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         $items = [];
         foreach ($keys as $key) {
             $row = $byId[$this->mapData($key)] ?? null;
-            $payload = is_array($row) ? $this->binaryString($row['payload'] ?? null) : null;
-            $items[$key] = $this->genericFromBlobWithInvalidator(
-                $key,
-                $payload,
-                static fn(): bool => true,
-            );
+            $items[$key] = $this->genericFromStateBlob($key, $row === null ? null : ($this->binaryString($row['payload'] ?? null) ?? false));
         }
 
         return $items;
@@ -449,6 +451,29 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
     }
 
     /**
+     * @param array<string, mixed> $filter
+     * @throws RuntimeException
+     */
+    private function callOne(string $method, array $filter): mixed
+    {
+        $operation = [$this->collection, $method];
+        if (!is_callable($operation)) {
+            throw new RuntimeException('MongoDB collection does not expose the required single-record operation.');
+        }
+
+        return $operation($filter);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
+    private function decodeRow(string $key, array $row): ?CacheRecord
+    {
+        return $this->decodeStateRecord($this->binaryString($row['payload'] ?? null) ?? false, $key);
+    }
+
+    /**
      * @throws Throwable
      */
     private function initializeTagGeneration(string $tag): void
@@ -491,14 +516,22 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
         return $this->ns . ':m:tag:' . $tag;
     }
 
-    /** @param array<string, mixed> $row */
+    /**
+     * @return array<string, mixed>|null
+     * @throws RuntimeException
+     */
+    private function readRow(string $id): ?array
+    {
+        return AdapterValueNormalizer::fromJsonOrArrayLike($this->callOne('findOne', ['_id' => $id]));
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
     private function recordFromRow(string $key, array $row): ?CacheRecord
     {
-        $payload = $this->binaryString($row['payload'] ?? null);
-        if (!is_string($payload)) {
-            return null;
-        }
-        $record = $this->decodeRecordFromBlob($payload, $key);
+        $record = $this->decodeRow($key, $row);
         if (!$record instanceof CacheRecord || !$this->tagSnapshotIsCurrent($record->tags)) {
             return null;
         }
@@ -535,9 +568,7 @@ final class MongoDbCacheAdapter extends AbstractCacheAdapter implements AtomicCa
      */
     private function tryReplaceInvalidAtomic(string $key, string $id, array $replacement): ?bool
     {
-        $row = AdapterValueNormalizer::fromJsonOrArrayLike(
-            $this->collection->findOne(['_id' => $id]),
-        );
+        $row = $this->readRow($id);
         if (!is_array($row)) {
             return null;
         }
