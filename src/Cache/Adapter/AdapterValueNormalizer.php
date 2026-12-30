@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use MongoDB\Collection;
+
 final class AdapterValueNormalizer
 {
     /** @param array<mixed> $values */
@@ -94,13 +97,55 @@ final class AdapterValueNormalizer
         return $out;
     }
 
-    public static function pdoPayload(mixed $value): ?string
+    /** @return array<array-key, mixed>|null */
+    public static function nullableArray(mixed $value): ?array
     {
-        if (is_resource($value)) {
-            $value = stream_get_contents($value);
+        return is_array($value) ? $value : null;
+    }
+
+    public static function nullableString(mixed $value): ?string
+    {
+        return is_string($value) ? $value : null;
+    }
+
+    public static function pdoDriver(\PDO $connection): string
+    {
+        /** @var mixed $driver PDO subclasses may override getAttribute(). */
+        $driver = $connection->getAttribute(\PDO::ATTR_DRIVER_NAME);
+
+        return is_string($driver) ? $driver : '';
+    }
+
+    public static function pdoInteger(mixed $value): ?int
+    {
+        return is_int($value) || (is_string($value) && ctype_digit($value)) ? (int) $value : null;
+    }
+
+    public static function pdoPayload(mixed $value, ?int $maxPayloadBytes = null): ?string
+    {
+        if (!is_resource($value)) {
+            return is_string($value) ? $value : null;
+        }
+        if ($maxPayloadBytes === null || $maxPayloadBytes === PHP_INT_MAX) {
+            $payload = stream_get_contents($value);
+
+            return $payload === false ? null : $payload;
         }
 
-        return is_string($value) ? $value : null;
+        $remaining = $maxPayloadBytes + 1;
+        $payload = '';
+        $chunk = null;
+        while ($remaining > 0 && $chunk !== '') {
+            // A length-limited stream_get_contents can allocate the entire requested size up front.
+            $chunk = fread($value, min(8_192, $remaining));
+            if ($chunk === false) {
+                return null;
+            }
+            $payload .= $chunk;
+            $remaining -= strlen($chunk);
+        }
+
+        return $payload;
     }
 
     public static function redisPipeline(mixed $value): ?\Redis
@@ -119,6 +164,54 @@ final class AdapterValueNormalizer
         }
 
         return $values;
+    }
+
+    /** @throws CacheInvalidArgumentException */
+    public static function requireMongoAcknowledgements(object $collection): void
+    {
+        if (!$collection instanceof Collection) {
+            return;
+        }
+        $concern = $collection->getWriteConcern();
+        if (in_array($concern->getW(), [0, -1], true) && $concern->getJournal() !== true) {
+            throw new CacheInvalidArgumentException('MongoDB cache collections require acknowledged writes.');
+        }
+    }
+
+    public static function scyllaExpiry(mixed $value): ?int
+    {
+        if (is_object($value)) {
+            if (is_callable([$value, 'toInt'])) {
+                return self::nativeInteger($value->toInt());
+            }
+            if (is_callable([$value, '__toString'])) {
+                $value = (string) $value;
+            }
+        }
+
+        return is_float($value) || is_numeric($value) ? (int) $value : null;
+    }
+
+    public static function scyllaString(mixed $value): ?string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if (is_object($value) && is_callable([$value, 'toBinaryString'])) {
+            return self::nullableString($value->toBinaryString());
+        }
+
+        if (is_object($value) && is_callable([$value, '__toString'])) {
+            return (string) $value;
+        }
+
+        return null;
+    }
+
+    private static function nativeInteger(mixed $value): ?int
+    {
+        return is_int($value) ? $value : null;
     }
 
     /**

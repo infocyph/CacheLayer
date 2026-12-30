@@ -25,6 +25,7 @@ trait DelegatesAtomicOperations
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     public function atomicGetAndDelete(string $key): CacheItemInterface
     {
@@ -76,8 +77,6 @@ trait DelegatesAtomicOperations
         $expiresAt = $source instanceof CacheItem ? $source->expirationTimestamp() : null;
         $tags = $source instanceof CacheItem ? $source->getTagGenerations() : [];
 
-        return new CacheItem($this, $source->getKey(), $source->get(), true)
-            ->expiresAt(CachePayloadCodec::toDateTime($expiresAt))
-            ->setTagGenerations($tags);
+        return new CacheItem($this, $source->getKey(), $source->get(), true, $expiresAt, $tags);
     }
 }

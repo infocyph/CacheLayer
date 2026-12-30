@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Node\Adapter;
 
 use Infocyph\CacheLayer\Cache\Adapter\AbstractCacheAdapter;
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Infocyph\CacheLayer\Cache\Adapter\AtomicCachePoolInterface;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\Adapter\TagGenerationCacheInterface;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Exception\NodeCacheStorageException;
 use PDO;
 use PDOException;
@@ -21,12 +23,15 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
 
     private const string TABLE = 'cachelayer_node_entries';
 
+    /** @psalm-var \PDOStatement<*> */
     private readonly \PDOStatement $deleteStatement;
 
+    /** @psalm-var \PDOStatement<*> */
     private readonly \PDOStatement $lookupStatement;
 
     private readonly string $namespace;
 
+    /** @psalm-var \PDOStatement<*> */
     private readonly \PDOStatement $upsertStatement;
 
     private bool $ownsTransaction = false;
@@ -67,7 +72,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         try {
             $statement = $this->connection->prepare('DELETE FROM ' . self::TABLE . ' WHERE namespace = :namespace');
             $ok = $statement->execute([':namespace' => $this->namespace]);
-            $this->deferred = [];
+            $this->clearDeferred();
 
             return $ok;
         } catch (PDOException $exception) {
@@ -84,14 +89,11 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     #[\Override]
     public function commit(): bool
     {
-        $items = array_values($this->deferred);
-        if (!$this->saveMany($items)) {
-            return false;
+        if ($this->deferred === []) {
+            $this->assertWritableTransaction();
         }
 
-        $this->deferred = [];
-
-        return true;
+        return parent::commit();
     }
 
     public function connection(): PDO
@@ -149,6 +151,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     }
 
     /**
+     * @throws CacheBackendException
      * @throws NodeCacheStorageException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
@@ -167,12 +170,12 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
             throw $this->storageException("Unable to read node SQLite cache key '{$key}'.", $exception);
         }
 
-        if (!is_array($row) || !is_string($row['payload'] ?? null)) {
+        if (!is_array($row)) {
             return $this->genericMiss($key);
         }
 
-        $record = $this->decodeRecordFromBlob($row['payload'], $key);
-        if ($record === null) {
+        $record = $this->decodeStateRecord(AdapterValueNormalizer::nullableString($row['payload'] ?? null) ?? false, $key);
+        if ($record === null || $record->namespaceGeneration !== null) {
             return $this->genericMiss($key);
         }
 
@@ -209,19 +212,10 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     }
 
     /**
-     * @throws NodeCacheStorageException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     #[\Override]
@@ -239,21 +233,23 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         );
         $statement->execute([$this->namespace, ...$mapped, time()]);
         $rows = [];
-        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            if (is_array($row) && is_string($row['cache_key'] ?? null) && is_string($row['payload'] ?? null)) {
-                $rows[$row['cache_key']] = $row['payload'];
+        /** @var list<array<string, mixed>> $records */
+        $records = $statement->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($records as $row) {
+            if (is_string($row['cache_key'] ?? null)) {
+                $rows[$row['cache_key']] = AdapterValueNormalizer::nullableString($row['payload'] ?? null) ?? false;
             }
         }
         $items = [];
         foreach ($keys as $key) {
             $payload = $rows[$this->mapData($key)] ?? null;
-            if (!is_string($payload)) {
+            if ($payload === null) {
                 $items[$key] = $this->genericMiss($key);
 
                 continue;
             }
-            $record = $this->decodeRecordFromBlob($payload, $key);
-            if ($record === null) {
+            $record = $this->decodeStateRecord($payload, $key);
+            if ($record === null || $record->namespaceGeneration !== null) {
                 $items[$key] = $this->genericMiss($key);
 
                 continue;
@@ -282,9 +278,11 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         );
         $statement->execute([$this->namespace, ...$keys]);
         $stored = [];
-        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $generation = is_array($row) ? self::normalizeGeneration($row['payload'] ?? null) : null;
-            if (is_array($row) && is_string($row['cache_key'] ?? null) && $generation !== null) {
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            $generation = self::normalizeGeneration($row['payload'] ?? null);
+            if (is_string($row['cache_key'] ?? null) && $generation !== null) {
                 $stored[$row['cache_key']] = $generation;
             }
         }
@@ -306,12 +304,7 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $this->storeTagGenerations($generations);
+        return $this->storeTagGenerations(self::newTagGenerations($tags));
     }
 
     /**
@@ -333,11 +326,12 @@ final class NodeSqliteCacheAdapter extends AbstractCacheAdapter implements Atomi
         }
 
         try {
+            $payload = $this->encodeItem($item, $expiration['expiresAt']);
             $this->upsertStatement->bindValue(':namespace', $this->namespace, PDO::PARAM_STR);
             $this->upsertStatement->bindValue(':cache_key', $this->mapData($item->getKey()), PDO::PARAM_STR);
             $this->upsertStatement->bindValue(
                 ':payload',
-                $this->encodeItem($item, $expiration['expiresAt']),
+                $payload,
                 PDO::PARAM_LOB,
             );
             $this->upsertStatement->bindValue(

@@ -31,6 +31,10 @@ final class RejectingClusterCacheAdapter extends AbstractCacheAdapter
         return $this->reject('deleteItems', $keys);
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -45,6 +49,7 @@ final class RejectingClusterCacheAdapter extends AbstractCacheAdapter
 
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     #[\Override]
     public function multiFetch(array $keys): array

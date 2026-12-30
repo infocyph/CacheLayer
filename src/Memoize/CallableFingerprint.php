@@ -6,15 +6,11 @@ namespace Infocyph\CacheLayer\Memoize;
 
 use Closure;
 use Infocyph\CacheLayer\Support\BoundedValueTraversal;
-use ReflectionFunction;
 use WeakMap;
 
 /** @internal */
 final class CallableFingerprint
 {
-    /** @var WeakMap<Closure, string>|null */
-    private static ?WeakMap $closures = null;
-
     private static int $nextObjectId = 0;
 
     /** @var WeakMap<object, string>|null */
@@ -24,7 +20,7 @@ final class CallableFingerprint
     public static function callable(callable $callable): string
     {
         if ($callable instanceof Closure) {
-            return self::closure($callable);
+            return 'closure:' . self::objectIdentity($callable);
         }
         if (is_object($callable)) {
             return 'invokable:' . self::objectIdentity($callable);
@@ -38,7 +34,6 @@ final class CallableFingerprint
 
     public static function flush(): void
     {
-        self::$closures = new WeakMap();
         self::$objects = new WeakMap();
     }
 
@@ -57,33 +52,6 @@ final class CallableFingerprint
         BoundedValueTraversal::assertSafe($value);
 
         return self::normalizeValue($value);
-    }
-
-    private static function closure(Closure $closure): string
-    {
-        $closures = self::$closures ??= new WeakMap();
-        $cached = $closures[$closure] ?? null;
-        if (is_string($cached)) {
-            return $cached;
-        }
-
-        $reflection = new ReflectionFunction($closure);
-        $bound = $reflection->getClosureThis();
-        $scope = $reflection->getClosureScopeClass();
-        $file = $reflection->getFileName();
-        $identity = [
-            'instance' => self::objectIdentity($closure),
-            'file' => $file === false ? 'internal' : $file,
-            'start' => $reflection->getStartLine(),
-            'end' => $reflection->getEndLine(),
-            'bound' => $bound === null ? null : self::objectIdentity($bound),
-            'scope' => $scope?->getName(),
-        ];
-
-        $fingerprint = 'closure:' . hash('xxh128', serialize($identity));
-        $closures[$closure] = $fingerprint;
-
-        return $fingerprint;
     }
 
     /**
@@ -111,7 +79,7 @@ final class CallableFingerprint
             is_int($value) => ['int', $value],
             is_float($value) => ['float', serialize($value)],
             is_string($value) => ['string', $value],
-            $value instanceof Closure => ['closure', self::closure($value)],
+            $value instanceof Closure => ['closure', self::objectIdentity($value)],
             is_object($value) => ['object', self::objectIdentity($value)],
             is_resource($value) => ['resource', get_resource_type($value), (int) $value],
             is_array($value) => ['array', self::values($value)],

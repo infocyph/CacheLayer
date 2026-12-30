@@ -236,6 +236,9 @@ test('PDO lock providers accept an explicit non-file fallback', function (): voi
 
 test('MySQL PDO locks use the native lock path', function (): void {
     $pdo = new class () extends PDO {
+        /** @var list<string> */
+        public array $results = [];
+
         public function __construct()
         {
         }
@@ -254,7 +257,7 @@ test('MySQL PDO locks use the native lock path', function (): void {
         {
             unset($query, $options);
 
-            return $this->successfulStatement();
+            return $this->statementWithResult(array_shift($this->results) ?? '1');
         }
 
         #[\Override]
@@ -262,13 +265,14 @@ test('MySQL PDO locks use the native lock path', function (): void {
         {
             unset($query, $fetchMode, $fetchModeArgs);
 
-            return $this->successfulStatement();
+            return $this->statementWithResult(array_shift($this->results) ?? '1');
         }
 
-        private function successfulStatement(): PDOStatement
+        /** @psalm-return PDOStatement<scalar|null> */
+        private function statementWithResult(string $result): PDOStatement
         {
-            return new class () extends PDOStatement {
-                public function __construct()
+            return new /** @psalm-extends PDOStatement<scalar|null> */ class ($result) extends PDOStatement {
+                public function __construct(private readonly string $result)
                 {
                 }
 
@@ -286,7 +290,7 @@ test('MySQL PDO locks use the native lock path', function (): void {
                 {
                     unset($column);
 
-                    return '1';
+                    return $this->result;
                 }
             };
         }
@@ -300,6 +304,11 @@ test('MySQL PDO locks use the native lock path', function (): void {
     $provider->release($handle);
 
     expect($provider->refresh($handle, 10.0))->toBeFalse();
+
+    $pdo->results = ['0', '1'];
+    $provider = PdoLockProvider::strict($pdo, retrySleepMicros: 100_000);
+    expect($provider->acquire('worker:wait', 0.001, 10.0))->toBeNull()
+        ->and($pdo->results)->toBe(['1']);
 });
 
 test('PostgreSQL PDO locks accept native boolean results', function (): void {
@@ -333,9 +342,10 @@ test('PostgreSQL PDO locks accept native boolean results', function (): void {
             return $this->successfulStatement();
         }
 
+        /** @psalm-return PDOStatement<scalar|null> */
         private function successfulStatement(): PDOStatement
         {
-            return new class () extends PDOStatement {
+            return new /** @psalm-extends PDOStatement<scalar|null> */ class () extends PDOStatement {
                 public function __construct()
                 {
                 }

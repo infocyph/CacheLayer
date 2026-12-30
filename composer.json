@@ -41,7 +41,7 @@
     },
     "require-dev": {
         "infocyph/phpforge": "dev-main@dev",
-        "infocyph/runwire": "^4.0.1",
+        "infocyph/runwire": "^5.0",
         "mongodb/mongodb": "*"
     },
     "suggest": {
@@ -58,7 +58,7 @@
         "ext-pdo_sqlite": "For default SQLite usage via Cache::pdo(...) or Cache::sqlite(...)",
         "ext-redis": "For Redis-based caching (persistent, networked)",
         "ext-sysvshm": "For shared-memory caching via SharedMemoryCacheAdapter",
-        "infocyph/runwire": "For optional Runwire 4.0.1 request/task isolation and worker-owned invalidation/maintenance integration",
+        "infocyph/runwire": "For optional Runwire 5.0 request/task isolation and worker-owned invalidation/maintenance integration",
         "mongodb/mongodb": "For MongoDB caching via MongoDbCacheAdapter"
     },
     "minimum-stability": "stable",
@@ -96,7 +96,7 @@
                         "paths": [
                             "tests/Cache/MongoDbRealCachePoolTest.php"
                         ],
-                        "reason": "Temporary PHP 8.6-only skip for the two real MongoDB tests when mongodb/mongodb 2.4.2 or 2.5.1 triggers the vendor is_integer() deprecation in Operation/Find.php. Keep all other runtime and backend tests; remove when upstream is fixed."
+                        "reason": "Temporary PHP 8.6-only skip for affected real MongoDB tests when mongodb/mongodb 2.4.2 or 2.5.1 triggers the vendor is_integer() deprecation in Operation/Find.php."
                     }
                 ]
             }

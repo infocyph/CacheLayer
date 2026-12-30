@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Lock;
 
-use Infocyph\CacheLayer\Cache\Adapter\MemcachedExpiration;
 use Infocyph\CacheLayer\Support\MemcachedValueGuard;
 use RuntimeException;
 
@@ -38,7 +37,7 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
     #[\Override]
     public function acquire(string $key, float $waitSeconds, float $leaseSeconds = 30.0): ?LockHandle
     {
-        $ttlSeconds = MemcachedExpiration::fromRelative(self::leaseSeconds($leaseSeconds));
+        $ttlSeconds = MemcachedValueGuard::expiration(self::leaseSeconds($leaseSeconds));
 
         return $this->acquireWithRetry(
             $this->prefix,
@@ -60,7 +59,7 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
             return false;
         }
 
-        $ttlSeconds = MemcachedExpiration::fromRelative(self::leaseSeconds($leaseSeconds));
+        $ttlSeconds = MemcachedValueGuard::expiration(self::leaseSeconds($leaseSeconds));
         $values = $this->memcached->getMulti([$handle->key], \Memcached::GET_EXTENDED);
         if (!is_array($values)) {
             return false;
@@ -76,7 +75,7 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
             return false;
         }
 
-        return $this->memcached->cas($casToken, $handle->key, $handle->token, $ttlSeconds);
+        return MemcachedValueGuard::compareAndSwap($this->memcached, $casToken, $handle->key, $handle->token, $ttlSeconds);
     }
 
     #[\Override]
@@ -92,7 +91,8 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
                 return;
             }
 
-            $this->memcached->cas(
+            MemcachedValueGuard::compareAndSwap(
+                $this->memcached,
                 $casToken,
                 $lock->key,
                 self::RELEASED_PREFIX . bin2hex(random_bytes(16)),
@@ -123,6 +123,6 @@ final readonly class MemcachedLockProvider implements LockProviderInterface
 
         $cas = MemcachedValueGuard::casToken($entry['cas'] ?? null);
 
-        return $cas !== null && $this->memcached->cas($cas, $key, $token, $ttl);
+        return $cas !== null && MemcachedValueGuard::compareAndSwap($this->memcached, $cas, $key, $token, $ttl);
     }
 }

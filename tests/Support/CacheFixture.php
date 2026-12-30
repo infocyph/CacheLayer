@@ -6,11 +6,35 @@ namespace Infocyph\CacheLayer\Tests\Support;
 
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use PDO;
 use UnexpectedValueException;
 
 final class CacheFixture
 {
+    /**
+     * @throws CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws UnexpectedValueException
+     */
+    public static function assertRejectedNativeState(Cache $legacy, Cache $strict): void
+    {
+        $atomic = $strict->atomic() ?? throw new UnexpectedValueException('Expected the native atomic capability.');
+
+        expect($legacy->set('unsigned', 'legacy'))->toBeTrue()
+            ->and($strict->get('absent', 'missing'))->toBe('missing')
+            ->and(fn(): mixed => $strict->get('unsigned'))->toThrow(CacheBackendException::class)
+            ->and(fn(): iterable => $strict->getMultiple(['absent', 'unsigned']))->toThrow(CacheBackendException::class)
+            ->and(fn(): bool => $atomic->setIfAbsent('unsigned', 'replacement'))->toThrow(CacheBackendException::class)
+            ->and(fn(): bool => $atomic->compareAndSet('unsigned', 'legacy', 'replacement'))->toThrow(CacheBackendException::class)
+            ->and(fn(): mixed => $atomic->getAndDelete('unsigned'))->toThrow(CacheBackendException::class)
+            ->and($legacy->get('unsigned'))->toBe('legacy')
+            ->and($strict->set('signed', null))->toBeTrue()
+            ->and($atomic->getAndDelete('signed', 'missing'))->toBeNull()
+            ->and($atomic->getAndDelete('signed', 'missing'))->toBe('missing');
+    }
+
     /** @throws UnexpectedValueException */
     public static function countRows(PDO $connection, string $sql): int
     {
@@ -93,10 +117,10 @@ final class CacheFixture
         $children = [];
         try {
             for ($worker = 1; $worker <= $workers; ++$worker) {
-                $children[] = self::startRaceChild();
+                $children[] = self::startRaceChild($worker);
             }
-            foreach ($children as $index => &$child) {
-                self::sendRaceConfiguration($child['pipes'], $configuration + ['worker' => $index + 1]);
+            foreach ($children as &$child) {
+                self::sendRaceConfiguration($child['pipes'], $configuration);
             }
             unset($child);
 
@@ -123,10 +147,10 @@ final class CacheFixture
      * @return array{process:resource,pipes:array<int,resource>}
      * @throws \RuntimeException
      */
-    private static function startRaceChild(): array
+    private static function startRaceChild(int $worker): array
     {
         $process = proc_open(
-            [PHP_BINARY, __DIR__ . '/CacheRaceProcess.php'],
+            [PHP_BINARY, __DIR__ . '/CacheRaceProcess.php', (string) $worker],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
         );

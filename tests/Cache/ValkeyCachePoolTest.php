@@ -9,6 +9,7 @@ use Redis;
 use RuntimeException;
 use Throwable;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
 use Infocyph\CacheLayer\Tests\Support\AtomicCounterProcessProbe;
@@ -58,6 +59,34 @@ afterEach(function () use (&$valkeyFixtureCache): void {
 test('valkey adapter stores and retrieves values', function () use (&$valkeyFixtureCache): void {
     expect($valkeyFixtureCache->set('foo', 'bar'))->toBeTrue()
         ->and($valkeyFixtureCache->get('foo'))->toBe('bar');
+});
+
+test('Valkey can use native script caching for atomic operations', function () use (&$valkeyFixtureValkeyClient): void {
+    $cache = Cache::valkey('valkey-tests', client: $valkeyFixtureValkeyClient, options: new CacheOptions(redisScriptCache: true));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Valkey atomic capability.');
+    $exchange = $cache->atomicExchange() ?? throw new RuntimeException('Expected Valkey exchange capability.');
+
+    expect($atomic->setIfAbsent('entry', 'old'))->toBeTrue()
+        ->and($atomic->compareAndSet('entry', 'old', 'new'))->toBeTrue()
+        ->and($atomic->getAndDelete('entry'))->toBe('new')
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBe('missing')
+        ->and($exchange->getAndSet('entry', 'initial', 60, 'missing'))->toBe('missing')
+        ->and($exchange->getAndSet('entry', 'replacement', 60, 'missing'))->toBe('initial')
+        ->and($exchange->compareAndDelete('entry', 'initial'))->toBeFalse()
+        ->and($exchange->compareAndDelete('entry', 'replacement'))->toBeTrue()
+        ->and($cache->setTagged('tagged', 'value', ['alpha', 'beta']))->toBeTrue()
+        ->and($cache->get('tagged'))->toBe('value')
+        ->and($cache->invalidateTag('beta'))->toBeTrue()
+        ->and($cache->has('tagged'))->toBeFalse();
+});
+
+test('Valkey inherits bounded expiring write pipelines', function () use (&$valkeyFixtureValkeyClient): void {
+    $cache = Cache::valkey('valkey-tests', client: $valkeyFixtureValkeyClient, options: new CacheOptions(redisPipelineChunkSize: 2));
+    $entries = ['one' => 1, 'two' => null, 'three' => false, 'four' => 4, 'five' => 5];
+
+    expect($cache->setMultiple($entries, 30))->toBeTrue()
+        ->and($cache->getMultiple(array_keys($entries)))->toBe($entries)
+        ->and($cache->has('two'))->toBeTrue();
 });
 
 test('valkey adapter supports remember lock path', function () use (&$valkeyFixtureCache): void {
@@ -128,6 +157,9 @@ test('Valkey atomic counters stay isolated from cache clear and preserve exact i
     $ttlBefore = $valkeyFixtureValkeyClient->ttl($physical);
     $later = $counters->decrement('window', 2, 30);
     $ttlAfter = $valkeyFixtureValkeyClient->ttl($physical);
+    if (!is_int($ttlBefore) || !is_int($ttlAfter)) {
+        throw new RuntimeException('Valkey did not return the counter TTL.');
+    }
 
     expect($first->value)->toBe($large)
         ->and($first->initialized)->toBeTrue()
@@ -140,7 +172,9 @@ test('Valkey atomic counters stay isolated from cache clear and preserve exact i
         ->and($counters->get('window'))->toBe($large - 2);
 
     $valkeyFixtureValkeyClient->set('cachelayer:counter:valkey-tests:invalid', '9223372036854775808');
-    expect(fn () => $counters->get('invalid'))->toThrow(AtomicCounterException::class);
+    expect(fn () => $counters->get('invalid'))->toThrow(AtomicCounterException::class)
+        ->and(fn () => $counters->decrement('invalid-ttl', ttlSeconds: PHP_INT_MAX))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('invalid-ttl'))->toBeNull();
 });
 
 test('Valkey atomic counter initialization has exactly one winner under contention', function () use ($valkeyHost, $valkeyPort, $valkeyPassword, &$valkeyFixtureValkeyClient): void {
@@ -190,13 +224,24 @@ test('Valkey clear in boundary namespace preserves counter and lock domains', fu
     expect($cache->set('ordinary', 'value'))->toBeTrue()
         ->and($counters->increment('window', 5, 30)->value)->toBe(5);
 
-    $held = $locks->acquire('boundary-lock', 0.0, 30.0);
-    expect($held)->not->toBeNull();
+    $held = $locks->acquire('boundary-lock', 0.0, 30.0)
+        ?? throw new RuntimeException('Unable to acquire test lock.');
+    expect($held->leaseSeconds)->toBe(30.0);
 
     expect($cache->clear())->toBeTrue()
         ->and($cache->get('ordinary'))->toBeNull()
         ->and($counters->get('window'))->toBe(5)
         ->and($locks->acquire('boundary-lock', 0.0, 30.0))->toBeNull();
 
-    $locks->release($held);
+    expect($locks->refresh($held, 30.0))->toBeTrue()
+        ->and($valkeyFixtureValkeyClient->pExpire($held->key, 0))->toBeTrue();
+    $replacement = $locks->acquire('boundary-lock', 0.0, 30.0);
+    $replacement ??= throw new RuntimeException('Unable to replace the expired test lock.');
+    try {
+        $locks->release($held);
+        expect($locks->refresh($held, 30.0))->toBeFalse()
+            ->and($locks->refresh($replacement, 30.0))->toBeTrue();
+    } finally {
+        $locks->release($replacement);
+    }
 });

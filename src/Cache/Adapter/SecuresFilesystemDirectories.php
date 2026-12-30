@@ -22,6 +22,14 @@ trait SecuresFilesystemDirectories
         }
     }
 
+    /** @throws RuntimeException */
+    protected function assertRegularCacheFilePath(string $path): void
+    {
+        if (is_link($path)) {
+            throw new RuntimeException('Cache data and metadata must not be symlinks.');
+        }
+    }
+
     /**
      * @throws RuntimeException
      */
@@ -56,17 +64,12 @@ trait SecuresFilesystemDirectories
             return false;
         }
 
-        $temporary = tempnam(dirname($path), 'cl_');
-        $stored = $temporary !== false
-            && file_put_contents($temporary, $contents, LOCK_EX) === strlen($contents)
-            && rename($temporary, $path);
-        if (!$stored && is_string($temporary) && is_file($temporary)) {
-            unlink($temporary);
+        try {
+            return $this->writeThenReplace($path, $contents);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
         }
-        flock($lock, LOCK_UN);
-        fclose($lock);
-
-        return $stored;
     }
 
     protected function deleteFile(string $path): bool
@@ -84,6 +87,62 @@ trait SecuresFilesystemDirectories
         }
     }
 
+    /** @throws RuntimeException */
+    protected function readRegularCacheFile(string $path): string|false
+    {
+        $this->assertRegularCacheFilePath($path);
+
+        if (!is_file($path)) {
+            return false;
+        }
+
+        $limit = str_ends_with($path, '.generation') ? 32 : $this->options()->maxPayloadBytes;
+        $length = $limit === null ? null : max(1, min($limit, PHP_INT_MAX - 1) + 1);
+        $bytes = file_get_contents($path, length: $length);
+        if ($bytes === false && $this->requiresValidRecords) {
+            throw new RuntimeException('Unable to read the stored cache file.');
+        }
+
+        return $bytes;
+    }
+
+    /** @param (Closure(string): void)|null $beforeReplace */
+    protected function writeThenReplace(string $path, string $contents, ?Closure $beforeReplace = null): bool
+    {
+        $directory = realpath(dirname($path));
+        if ($directory === false) {
+            return false;
+        }
+
+        // Capture tempnam's result so a fallback file can be removed too.
+        set_error_handler(static fn(): bool => true);
+
+        try {
+            $temporary = tempnam($directory, 'cl_');
+        } finally {
+            restore_error_handler();
+        }
+        if ($temporary === false) {
+            return false;
+        }
+
+        $replaced = false;
+
+        try {
+            if (dirname($temporary) !== $directory
+                || file_put_contents($temporary, $contents, LOCK_EX) !== strlen($contents)) {
+                return false;
+            }
+            $beforeReplace?->__invoke($path);
+
+            return $replaced = rename($temporary, $path);
+        } finally {
+            if (!$replaced) {
+                $this->deleteFile($temporary);
+            }
+        }
+    }
+
     /** @param (Closure(string): void)|null $beforeDelete */
     private function clearDirectoryFiles(string $directory, string $suffix, ?Closure $beforeDelete = null): bool
     {
@@ -95,7 +154,7 @@ trait SecuresFilesystemDirectories
 
         $ok = true;
         foreach ($files as $file) {
-            if (!$file->isFile() || !str_ends_with($file->getFilename(), $suffix)) {
+            if (!str_ends_with($file->getFilename(), $suffix) || !$file->isFile()) {
                 continue;
             }
 

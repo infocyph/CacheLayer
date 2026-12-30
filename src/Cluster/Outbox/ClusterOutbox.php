@@ -12,6 +12,8 @@ use PDO;
 
 final class ClusterOutbox
 {
+    private readonly string $eventOrigin;
+
     /** @var list<InvalidationEvent> */
     private array $events = [];
 
@@ -26,11 +28,12 @@ final class ClusterOutbox
         private readonly InvalidationHandler $handler,
         private readonly string $cluster,
         private readonly string $namespace,
-        private readonly string $nodeId,
+        string $nodeId,
     ) {
         if (!$this->connection->inTransaction()) {
             throw new ClusterCacheException('Cluster outbox creation requires an active database transaction.');
         }
+        $this->eventOrigin = InvalidationEvent::replayableOrigin($nodeId);
     }
 
     /**
@@ -57,7 +60,7 @@ final class ClusterOutbox
      */
     public function clearNamespace(): void
     {
-        $this->publish(InvalidationEvent::namespace($this->cluster, $this->namespace, $this->outboxOrigin()));
+        $this->publish(InvalidationEvent::namespace($this->cluster, $this->namespace, $this->eventOrigin));
     }
 
     /**
@@ -65,7 +68,7 @@ final class ClusterOutbox
      */
     public function invalidateKey(string $key): void
     {
-        $this->publish(InvalidationEvent::key($this->cluster, $this->namespace, $key, $this->outboxOrigin()));
+        $this->publish(InvalidationEvent::key($this->cluster, $this->namespace, $key, $this->eventOrigin));
     }
 
     /**
@@ -73,7 +76,7 @@ final class ClusterOutbox
      */
     public function invalidateTag(string $tag): void
     {
-        $this->publish(InvalidationEvent::tag($this->cluster, $this->namespace, $tag, $this->outboxOrigin()));
+        $this->publish(InvalidationEvent::tag($this->cluster, $this->namespace, $tag, $this->eventOrigin));
     }
 
     /**
@@ -83,20 +86,9 @@ final class ClusterOutbox
      */
     public function invalidateTags(array $tags): void
     {
-        $seen = [];
-        foreach ($tags as $tag) {
-            if (isset($seen[$tag])) {
-                continue;
-            }
-
-            $seen[$tag] = true;
+        foreach (array_unique($tags) as $tag) {
             $this->invalidateTag($tag);
         }
-    }
-
-    private function outboxOrigin(): string
-    {
-        return $this->nodeId . '.outbox';
     }
 
     private function publish(InvalidationEvent $event): void

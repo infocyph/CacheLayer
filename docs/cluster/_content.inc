@@ -105,8 +105,20 @@ Cluster identity, nodes, and namespaces
 ``invalidateLocallyFirst``
    Defaults to ``true``. With the default, the initiating node clears its local
    cache first and then publishes the event. With ``false``, it publishes first
-   and clears locally afterward. This selects failure order; it does not make a
-   two-system operation atomic. See :ref:`cluster-failure-order`.
+   and clears locally afterward. The consumer also replays the published event
+   on the origin node. See :ref:`cluster-failure-order`.
+
+``maxInvalidationLagSeconds``
+   Optional maximum age of the oldest pending event. Call ``cacheForRead()``
+   to use this policy. It returns ``null`` when the budget is exceeded, the
+   retained history has a gap, or the runtime cannot confirm its state.
+
+``coalesceInvalidations``
+   Defaults to ``false``. Enable it to apply adjacent invalidations of the
+   same type and namespace as a group. Key and tag groups hold up to 200
+   identifiers, further limited by the Node facade's ``maxBatchKeys`` option.
+   The cursor advances after the group succeeds. ``consume()``
+   still reports the number of events read from the transport.
 
 The Node Cache ``namespace`` is distinct from the cluster name. A namespace is
 stored in every event and remote nodes only apply events for their matching
@@ -230,6 +242,7 @@ The returned runtime exposes this small coordination API:
 Method                           Meaning
 ===============================  =====================================================
 ``cache(): Cache``               The normal local Node Cache facade.
+``cacheForRead(): ?Cache``       Return the local facade when the read policy permits it.
 ``invalidateKey(string $key)``   Invalidate one key locally and publish an event.
 ``invalidateTag(string $tag)``   Invalidate one tag locally and publish an event.
 ``clearNamespace()``             Clear the local namespace and publish an event.
@@ -243,6 +256,18 @@ The critical boundary is ``$runtime->cache()``: all ordinary ``get()``,
 ``set()``, ``remember()``, ``delete()``, and ``clear()`` calls are **local
 only**. Use the runtime's three invalidation methods when an operation must be
 distributed.
+
+To bypass the local cache while a configured lag budget is exceeded, check
+the policy immediately before use. The probe reads the retained history
+boundaries and at most one pending event. It reflects the observed lag,
+which can change as writers publish and consumers advance.
+
+.. code-block:: php
+
+   $local = $runtime->cacheForRead();
+   $product = $local === null
+       ? $loadProduct()
+       : $local->remember('product.42', $loadProduct, ttl: 60);
 
 Adding the third, fourth, or Nth node
 -------------------------------------
@@ -350,10 +375,10 @@ Use a key when one cached representation changed:
    $runtime->invalidateKey('product.42');
 
 This deletes ``product.42`` locally and publishes a key event for other nodes.
-Deletion cannot fence a resolver that was already reading older source data.
-For mutable read-through data where ordering matters, also tag the record and
-invalidate that tag; the generation check prevents an in-flight old result
-from being stored as current.
+With SQLite-only Node caches, ``rememberFenced()`` guards publication
+against an invalidation already applied on that node. Each remote node
+applies its own event when its consumer reaches it. Use tags to invalidate
+groups of related keys.
 
 Tag invalidation
 ~~~~~~~~~~~~~~~~
@@ -524,13 +549,28 @@ sub-minute propagation, use a framework scheduler that supports it or a
 supervised worker. Ensure the scheduler prevents overlapping runs on the same
 node, or make each invocation deliberately short and bounded.
 
+The SQLite cursor checks its previous position before advancing after local
+invalidation. If another consumer has moved the same cursor, the older run
+stops and can retry from the current position. An overlapping run may already
+have applied an invalidation, so continue to use one scheduled consumer per
+cursor scope to avoid duplicate work.
+
 Cluster health status
 ~~~~~~~~~~~~~~~~~~~~~
 
 Use ``status()`` in a health endpoint or scheduled diagnostic. It returns a
 ``ClusterStatus`` value with the local cursor and update time, oldest/newest
 transport event IDs, pending-event count when the transport can calculate it,
-and the most recent consume count, error, and recovery time.
+and the most recent consume count, failure category, and recovery time.
+Exception details go to the caller of ``consume()``. The status snapshot
+keeps a fixed message for each failure category.
+
+``oldestPendingEventAgeSeconds`` measures the elapsed wall time since the
+oldest retained event after the cursor was created. It uses a bounded
+one-event read when the backlog is present or its count is unavailable.
+A caught-up cursor reports zero. A failed age query, an inconsistent
+snapshot, or an event timestamp ahead of the reader's clock reports
+``null``. Use the value as an operational lag estimate.
 
 .. code-block:: php
 
@@ -543,6 +583,10 @@ and the most recent consume count, error, and recovery time.
    if ($status->pendingEventCount !== null && $status->pendingEventCount > 10_000) {
        alertOnConsumerLag($status);
    }
+
+A failed Redis Stream read raises a transport error. The consumer preserves
+its cursor when it cannot read the stream, and recovery requires an observed
+history gap or an empty stream before clearing local data.
 
 The PDO transport implements detailed inspection. A custom transport that does
 not implement the optional inspection contract reports ``null`` for newest ID
@@ -684,8 +728,8 @@ With the default ``true``:
 With ``false``:
 
 1. Remote propagation is recorded before the initiating local clear.
-2. If local invalidation fails, the originating node may remain stale while
-   remote nodes later become fresh.
+2. If the initiating local invalidation fails, the origin's consumer applies
+   the durable event when it catches up.
 
 Neither sequence is atomic across the source database and the event transport.
 For important database writes, use the PDO transactional-outbox helper with
@@ -814,9 +858,8 @@ Troubleshooting
    supported outage unless frequent full local-cache recovery is acceptable.
 
 ``The origin node appears stale after a transactional outbox write``
-   The consumer intentionally skips its own event. Ensure the application
-   explicitly deletes or invalidates the origin node after the transaction
-   commits, as shown above.
+   Apply the local invalidation immediately after commit to avoid waiting for
+   replay. The origin's consumer also applies retained outbox events.
 
 ``Can multiple clusters share one transport?``
    Yes. Use distinct ``cluster`` names. Events and cursors are partitioned by

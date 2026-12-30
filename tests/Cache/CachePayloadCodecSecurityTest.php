@@ -14,7 +14,7 @@ use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 
 test('payload codec signs and verifies identity-bound CacheLayer records', function () {
-    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
 
     $generation = bin2hex(random_bytes(16));
     $blob = $codec->encode(
@@ -32,14 +32,45 @@ test('payload codec signs and verifies identity-bound CacheLayer records', funct
 });
 
 test('payload codec rejects tampered signed payload', function () {
-    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
     $blob = $codec->encode('value', null, storageIdentity: 'tenant', key: 'record');
 
     expect($codec->decode($blob . 'x', 'tenant', 'record'))->toBeNull();
 });
 
+test('integrity rotation reads previous records and writes with the active key', function (): void {
+    $oldKey = random_bytes(32);
+    $activeKey = random_bytes(32);
+    $old = new CachePayloadCodec(new CacheOptions(integrityKey: $oldKey));
+    $active = new CachePayloadCodec(new CacheOptions(integrityKey: $activeKey));
+    $rotated = new CachePayloadCodec(new CacheOptions(integrityKey: $activeKey, previousIntegrityKeys: [$oldKey]));
+    $rollback = new CachePayloadCodec(new CacheOptions(integrityKey: $oldKey, previousIntegrityKeys: [$activeKey]));
+    $oldRecord = $old->encode('old', null, storageIdentity: 'tenant', key: 'record');
+    $newRecord = $rotated->encode('new', null, storageIdentity: 'tenant', key: 'record');
+
+    expect($rotated->decode($oldRecord, 'tenant', 'record')?->value)->toBe('old')
+        ->and($rotated->decode($oldRecord, 'other', 'record'))->toBeNull()
+        ->and($rotated->decode($oldRecord, 'tenant', 'other'))->toBeNull()
+        ->and($active->decode($oldRecord, 'tenant', 'record'))->toBeNull()
+        ->and($active->decode($newRecord, 'tenant', 'record')?->value)->toBe('new')
+        ->and($rollback->decode($newRecord, 'tenant', 'record')?->value)->toBe('new')
+        ->and($old->decode($newRecord, 'tenant', 'record'))->toBeNull();
+});
+
+test('integrity rotation rejects invalid previous key lists', function (): void {
+    $activeKey = random_bytes(32);
+    $previousKey = random_bytes(32);
+
+    expect(fn() => new CacheOptions(previousIntegrityKeys: [$previousKey]))
+        ->toThrow(InvalidArgumentException::class);
+    foreach ([['named' => $previousKey], [1], [''], [$activeKey], [$previousKey, $previousKey], array_fill(0, 5, $previousKey)] as $invalid) {
+        expect(fn() => new CacheOptions(integrityKey: $activeKey, previousIntegrityKeys: $invalid))
+            ->toThrow(InvalidArgumentException::class);
+    }
+});
+
 test('signed codec rejects legacy unbound operation', function () {
-    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $codec = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
 
     expect(fn() => $codec->encode('value', null))
         ->toThrow(InvalidArgumentException::class)
@@ -49,7 +80,7 @@ test('signed codec rejects legacy unbound operation', function () {
 
 test('cache treats a corrupted signed record as a miss and deletes it', function () {
     $adapter = new ArrayCacheAdapter('signed-cleanup');
-    $cache = new Cache($adapter, options: new CacheOptions(integrityKey: 'secret-key-123'));
+    $cache = new Cache($adapter, options: new CacheOptions(integrityKey: random_bytes(32)));
     $cache->set('record', 'value');
 
     $store = new ReflectionProperty($adapter, 'store');
@@ -66,12 +97,24 @@ test('cache treats a corrupted signed record as a miss and deletes it', function
 
 test('payload codec policies are isolated between instances', function () {
     $unsigned = new CachePayloadCodec();
-    $signed = new CachePayloadCodec(new CacheOptions(integrityKey: 'secret-key-123'));
+    $signed = new CachePayloadCodec(new CacheOptions(integrityKey: random_bytes(32)));
     $blob = $unsigned->encode('value', null);
 
     expect($unsigned->decode($blob)?->value)->toBe('value')
         ->and($signed->decode($blob))->toBeNull()
         ->and($unsigned->decode($blob)?->value)->toBe('value');
+});
+
+test('native payload validation applies object policy to nested leaves on reads and writes', function (): void {
+    $permissive = new CachePayloadCodec(new CacheOptions(allowObjects: true));
+    $strict = new CachePayloadCodec();
+    $value = ['outer' => ['object' => new stdClass()]];
+    $blob = $permissive->encode($value, null);
+
+    expect($permissive->decode($blob)?->value)->toEqual($value)
+        ->and($strict->decode($blob))->toBeNull()
+        ->and(fn(): string => $strict->encode($value, null))
+        ->toThrow(InvalidArgumentException::class, 'Object cache values are disabled');
 });
 
 test('long-running cache instances do not leak serialization policy', function () {
@@ -135,17 +178,36 @@ test('payload codec bounds decompressed payload size', function () {
         ->and($reader->decode($compressed))->toBeNull();
 });
 
-test('payload codec does not decode legacy payload markers', function () {
+test('compression keeps a plain record when the base64 envelope would be larger', function (): void {
+    $value = hash('sha256', 'compression-crossover-fixture', true) . str_repeat('a', 24);
+    $key = random_bytes(32);
+    $plain = new CachePayloadCodec(new CacheOptions(integrityKey: $key));
+    $plainRecord = $plain->encode($value, null, storageIdentity: 'fixture', key: 'record');
+    $codec = new CachePayloadCodec(new CacheOptions(
+        integrityKey: $key,
+        maxPayloadBytes: strlen($plainRecord),
+        compressionThreshold: 1,
+    ));
+
+    expect($codec->encode($value, null, storageIdentity: 'fixture', key: 'record'))->toBe($plainRecord)
+        ->and($codec->decode($plainRecord, 'fixture', 'record')?->value)->toBe($value);
+});
+
+test('payload codec rejects unknown markers and record format versions', function () {
     $codec = new CachePayloadCodec();
+    $current = $codec->encode('value', null);
+    $unknown = str_replace('s:6:"format";i:2;', 's:6:"format";i:3;', $current);
 
     expect($codec->decode('imx-gz:payload'))->toBeNull()
-        ->and($codec->decode('imx-sig-v1:payload'))->toBeNull();
+        ->and($codec->decode('imx-sig-v1:payload'))->toBeNull()
+        ->and($codec->decode($unknown))->toBeNull()
+        ->and($codec->decode($current)?->value)->toBe('value');
 });
 
 
 test('payload traversal rejects wide graphs before exceeding the node budget', function () {
     $codec = new CachePayloadCodec(new CacheOptions(maxPayloadBytes: 8 * 1024 * 1024));
-    $supported = array_fill(0, 65_534, 'x');
+    $supported = array_fill(0, 65_535, 'x');
     $tooWide = array_fill(0, 65_536, 'x');
 
     $blob = $codec->encode($supported, null);
@@ -169,7 +231,7 @@ test('payload traversal rejects wide graphs before exceeding the node budget', f
 test('payload traversal budgets tag metadata independently', function () {
     $codec = new CachePayloadCodec(new CacheOptions(maxPayloadBytes: 8 * 1024 * 1024));
     $generation = str_repeat('a', 32);
-    $supported = array_fill(0, 65_534, $generation);
+    $supported = array_fill(0, 65_535, $generation);
     $tooWide = array_fill(0, 65_536, $generation);
 
     $blob = $codec->encode('value', null, $supported);
@@ -213,7 +275,7 @@ test('accepted value depth round-trips through the complete record envelope', fu
         $value = [$value];
     }
     $options = new CacheOptions(
-        integrityKey: $signed ? 'depth-boundary-key' : null,
+        integrityKey: $signed ? random_bytes(32) : null,
         compressionThreshold: $compressed ? 1 : null,
         failOpen: false,
     );

@@ -33,6 +33,14 @@ jobs:
         run: php -d error_reporting=E_ALL -d opcache.enable_cli=0 tools/release/core-smoke.php
       - name: Core smoke with CLI OPcache
         run: php -d error_reporting=E_ALL -d opcache.enable_cli=1 tools/release/core-smoke.php
+      - name: Verify file cache writes at native storage capacity
+        if: matrix.os == 'ubuntu-latest' && matrix.php == '8.4'
+        run: |
+          docker run --rm --network none --memory 128m \
+            --tmpfs /cache:size=1048576,mode=0700 \
+            --env CACHELAYER_FILESYSTEM_PRESSURE=1 \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" --workdir /workspace \
+            php:8.4.26-cli-alpine3.24 php -d error_reporting=E_ALL tools/release/core-smoke.php
 
   clean-consumer:
     name: Clean no-dev consumer - PHP ${{ matrix.php }}
@@ -60,7 +68,7 @@ jobs:
         run: php -d auto_prepend_file=vendor/autoload.php -d error_reporting=E_ALL smoke.php
 
   runwire-consumer:
-    name: Runwire 4.0.1 consumer - PHP ${{ matrix.php }} - ${{ matrix.dependencies }}
+    name: Runwire 5.x consumer - PHP ${{ matrix.php }} - ${{ matrix.dependencies }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -75,7 +83,7 @@ jobs:
           tools: composer:v2
           extensions: pdo, pdo_sqlite
           coverage: none
-      - name: Resolve CacheLayer with Runwire 4.0.1
+      - name: Resolve CacheLayer with Runwire 5.x
         working-directory: tools/release/runwire-consumer
         shell: bash
         run: |
@@ -190,42 +198,96 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: [ "8.4", "8.5", "8.6" ]
+        include:
+          - php: "8.4"
+            redis: "6.3.0"
+            redis_sha256: cb8f81df1a275599e4f8ddcfec7e1f65ed1953e6f5673649149fd680ebff4cad
+          - php: "8.5"
+            redis: "6.3.0"
+            redis_sha256: cb8f81df1a275599e4f8ddcfec7e1f65ed1953e6f5673649149fd680ebff4cad
+          - php: "8.6"
+            redis: "6.4.0"
+            redis_sha256: 0b4d88ac48a6a895d4875a872bd0634371949797b789aa4dadc76efaf8ed5ea8
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
           tools: composer:v2
-          extensions: redis
+          extensions: ":redis"
           coverage: none
       - run: composer install --no-dev --no-interaction --prefer-dist --no-progress --classmap-authoritative
-      - name: Start three-node Redis Cluster
+      - name: Build and verify the pinned phpredis driver
+        shell: bash
+        env:
+          REDIS_VERSION: ${{ matrix.redis }}
+          REDIS_SOURCE_SHA256: ${{ matrix.redis_sha256 }}
+        run: |
+          set -euo pipefail
+          php -r 'exit(extension_loaded("redis") ? 1 : 0);'
+          driver="$RUNNER_TEMP/cachelayer-phpredis"
+          mkdir "$driver"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://codeload.github.com/phpredis/phpredis/tar.gz/refs/tags/$REDIS_VERSION" -o "$driver/source.tgz"
+          printf '%s  %s\n' "$REDIS_SOURCE_SHA256" "$driver/source.tgz" | sha256sum -c -
+          tar -xzf "$driver/source.tgz" -C "$driver" --strip-components=1
+          cd "$driver"
+          phpize
+          ./configure --enable-redis
+          make -j2
+          php -d "extension=$driver/modules/redis.so" -r 'echo "phpredis ", phpversion("redis"), PHP_EOL; exit(phpversion("redis") === getenv("REDIS_VERSION") ? 0 : 1);'
+          printf 'CACHELAYER_CLUSTER_REDIS_EXTENSION=%s\n' "$driver/modules/redis.so" >> "$GITHUB_ENV"
+      - name: Start three Redis primaries and one replica
         shell: bash
         run: |
           set -euo pipefail
-          for port in 7001 7002 7003; do
-            docker run -d --name "cachelayer-redis-$port" --network host redis:8.10-alpine redis-server --port "$port" --cluster-enabled yes --cluster-config-file "nodes-$port.conf" --cluster-node-timeout 5000 --cluster-announce-ip 127.0.0.1 --cluster-announce-port "$port" --cluster-announce-bus-port "$((port + 10000))" --appendonly no --protected-mode no
+          for port in 7001 7002 7003 7004; do
+            docker run -d --name "cachelayer-redis-$port" --network host redis:8.10-alpine redis-server --bind 127.0.0.1 --port "$port" --cluster-enabled yes --cluster-config-file "nodes-$port.conf" --cluster-node-timeout 5000 --cluster-announce-ip 127.0.0.1 --cluster-announce-port "$port" --cluster-announce-bus-port "$((port + 10000))" --appendonly no --protected-mode no
           done
-          for attempt in {1..60}; do
-            if docker exec cachelayer-redis-7001 redis-cli -p 7001 ping | grep -q PONG; then break; fi
-            sleep 1
+          for port in 7001 7002 7003 7004; do
+            for attempt in {1..60}; do
+              if docker exec "cachelayer-redis-$port" redis-cli -p "$port" ping | grep -q PONG; then break; fi
+              sleep 1
+            done
+            docker exec "cachelayer-redis-$port" redis-cli -p "$port" ping | grep -q PONG
           done
           docker exec cachelayer-redis-7001 redis-cli --cluster create 127.0.0.1:7001 127.0.0.1:7002 127.0.0.1:7003 --cluster-replicas 0 --cluster-yes
+          primary=$(docker exec cachelayer-redis-7001 redis-cli -p 7001 cluster myid)
+          docker exec cachelayer-redis-7001 redis-cli --cluster add-node 127.0.0.1:7004 127.0.0.1:7001 --cluster-slave --cluster-master-id "$primary"
+          for port in 7001 7002 7003 7004; do
+            for attempt in {1..60}; do
+              if docker exec "cachelayer-redis-$port" redis-cli -p "$port" cluster info | tr -d '\r' | grep -q 'cluster_state:ok'; then break; fi
+              sleep 1
+            done
+            docker exec "cachelayer-redis-$port" redis-cli -p "$port" cluster info | tr -d '\r' | grep -q 'cluster_state:ok'
+          done
           for attempt in {1..60}; do
-            if docker exec cachelayer-redis-7001 redis-cli -c -p 7001 cluster info | tr -d '\r' | grep -q "cluster_state:ok"; then
-              break
-            fi
+            if docker exec cachelayer-redis-7004 redis-cli -p 7004 info replication | tr -d '\r' | grep -q 'master_link_status:up'; then break; fi
             sleep 1
           done
-          docker exec cachelayer-redis-7001 redis-cli -c -p 7001 cluster info | tr -d '\r' | grep -q "cluster_state:ok"
+          docker exec cachelayer-redis-7004 redis-cli -p 7004 info replication | tr -d '\r' | grep -q 'master_link_status:up'
       - name: Exercise CacheLayer against real Redis Cluster
         env:
           CACHELAYER_REDIS_CLUSTER_SEEDS: "127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003"
-        run: php -d error_reporting=E_ALL tools/release/redis-cluster-smoke.php
+          CACHELAYER_REDIS_CLUSTER_REPLICA_PORT: "7004"
+        run: php -d "extension=$CACHELAYER_CLUSTER_REDIS_EXTENSION" -d error_reporting=E_ALL tools/release/redis-cluster-smoke.php
+      - name: Exercise abrupt Redis Cluster failover with a retained client
+        shell: bash
+        env:
+          CACHELAYER_REDIS_CLUSTER_SEEDS: "127.0.0.1:7004,127.0.0.1:7002,127.0.0.1:7003"
+          CACHELAYER_REDIS_CLUSTER_REPLICA_PORT: "7001"
+          CACHELAYER_REDIS_CLUSTER_PROMOTION: abrupt
+        run: |
+          set -euo pipefail
+          for attempt in {1..60}; do
+            if docker exec cachelayer-redis-7001 redis-cli -p 7001 info replication | tr -d '\r' | grep -q 'master_link_status:up'; then break; fi
+            sleep 1
+          done
+          docker exec cachelayer-redis-7001 redis-cli -p 7001 info replication | tr -d '\r' | grep -q 'master_link_status:up'
+          php -d "extension=$CACHELAYER_CLUSTER_REDIS_EXTENSION" -d error_reporting=E_ALL tools/release/redis-cluster-smoke.php
       - if: always()
         shell: bash
-        run: docker rm -f cachelayer-redis-7001 cachelayer-redis-7002 cachelayer-redis-7003 >/dev/null 2>&1 || true
+        run: docker rm -f cachelayer-redis-7001 cachelayer-redis-7002 cachelayer-redis-7003 cachelayer-redis-7004 >/dev/null 2>&1 || true
 
   scylla-cql:
     name: Real Scylla CQL - PHP ${{ matrix.php }}
@@ -233,10 +295,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PHP 8.6 awaits an upstream native driver binary.
-        php: [ "8.4", "8.5" ]
+        php: [ "8.4", "8.5", "8.6" ]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
@@ -254,6 +317,7 @@ jobs:
           done
           docker exec cachelayer-scylla cqlsh -e "CREATE KEYSPACE IF NOT EXISTS cachelayer WITH replication = {'class':'NetworkTopologyStrategy','datacenter1':1};"
       - name: Install matching Ubuntu Scylla PHP CQL driver
+        if: matrix.php != '8.6'
         shell: bash
         run: |
           set -euo pipefail
@@ -266,6 +330,41 @@ jobs:
           tar -xzf .ci/scylla-driver/driver.tar.gz -C .ci/scylla-driver
           php -d "extension=$PWD/.ci/scylla-driver/cassandra.so" -r 'if (!class_exists("Cassandra")) { throw new RuntimeException("Cassandra extension did not load."); }'
       - name: Exercise CacheLayer against real CQL
+        if: matrix.php != '8.6'
         run: php -d error_reporting=E_ALL -d "extension=$PWD/.ci/scylla-driver/cassandra.so" tools/release/scylla-cql-smoke.php
+      - name: Check out the Scylla driver source for PHP 8.6
+        if: matrix.php == '8.6'
+        uses: actions/checkout@v7
+        with:
+          repository: he4rt/scylladb-php-driver
+          ref: d23a8c4bd545bd20e98157f18cb1ec1a998af721 # v1.5.1
+          path: .ci/scylla-source
+          persist-credentials: false
+      - name: Build the PHP 8.6 driver and exercise real CQL
+        if: matrix.php == '8.6'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network host \
+            --mount "type=bind,source=$PWD/.ci/scylla-source,target=/driver,readonly" \
+            --mount "type=bind,source=$PWD/src,target=/repo/src,readonly" \
+            --mount "type=bind,source=$PWD/tools,target=/repo/tools,readonly" \
+            --mount "type=bind,source=$PWD/vendor,target=/repo/vendor,readonly" \
+            php:8.6.0-cli bash -euc '
+              apt-get update -q
+              apt-get install -y --no-install-recommends cmake ninja-build git pkg-config \
+                libuv1-dev libgmp-dev libssl-dev zlib1g-dev libssh2-1-dev libpcre2-dev ca-certificates curl unzip
+              mkdir /tmp/scylla-source
+              cp -a /driver/. /tmp/scylla-source/
+              cd /tmp/scylla-source
+              cmake --preset ReleasePHP8.6NTS -B /tmp/extension \
+                -DCUSTOM_PHP_CONFIG=/usr/local/bin/php-config -DPHP_SCYLLADB_DRIVER_VERSION=1.5.1 \
+                -DENABLE_LTO=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+              cmake --build /tmp/extension --parallel 4
+              module=$(find /tmp/extension -name cassandra.so -type f -print -quit)
+              test -n "$module"
+              php -d "extension=$module" --ri cassandra
+              php -d "extension=$module" -d error_reporting=E_ALL /repo/tools/release/scylla-cql-smoke.php
+            '
       - if: always()
         run: docker rm -f cachelayer-scylla >/dev/null 2>&1 || true

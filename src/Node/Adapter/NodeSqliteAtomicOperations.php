@@ -4,15 +4,29 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Node\Adapter;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
+
+use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Exception\NodeCacheStorageException;
+use PDOException;
+use PDOStatement;
 use Psr\Cache\CacheItemInterface;
 use Throwable;
 
-/** @internal Native node SQLite read-modify-write operations. */
+/**
+ * @internal Native node SQLite read-modify-write operations.
+ * @phpstan-import-type FencedReservation from ArrayCacheAdapter
+ * @psalm-import-type FencedReservation from ArrayCacheAdapter
+ */
 trait NodeSqliteAtomicOperations
 {
+    private const string FENCE_CLOCK = "((julianday('now') - 2440587.5) * 86400.0)";
+
+    private int $activeFences = 0;
+
     /**
      * @throws Throwable
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
@@ -30,7 +44,7 @@ trait NodeSqliteAtomicOperations
 
         return $this->atomicTransaction(function () use ($key, $expected, $replacement): bool {
             $current = $this->getItem($key);
-            if (!$current->isHit() || $current->get() !== $expected || !$this->atomicTagsCurrent($current)) {
+            if (!$current->isHit() || $current->get() !== $expected || !$this->atomicTagsCurrent($current->getTagGenerations())) {
                 return false;
             }
 
@@ -53,7 +67,7 @@ trait NodeSqliteAtomicOperations
                 throw new NodeCacheStorageException('Unable to consume node SQLite cache entry.');
             }
 
-            return $current->isHit() && $this->atomicTagsCurrent($current) ? $current : $this->genericMiss($key);
+            return $current->isHit() && $this->atomicTagsCurrent($current->getTagGenerations()) ? $current : $this->genericMiss($key);
         });
     }
 
@@ -74,7 +88,7 @@ trait NodeSqliteAtomicOperations
 
         return $this->atomicTransaction(function () use ($item): bool {
             $current = $this->getItem($item->getKey());
-            if ($current->isHit() && $this->atomicTagsCurrent($current)) {
+            if ($current->isHit() && $this->atomicTagsCurrent($current->getTagGenerations())) {
                 return false;
             }
 
@@ -83,12 +97,102 @@ trait NodeSqliteAtomicOperations
     }
 
     /**
-     * @throws NodeCacheStorageException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @internal
+     * @phpstan-param FencedReservation $reservation
+     * @psalm-param FencedReservation $reservation
+     * @throws Throwable
      */
-    private function atomicTagsCurrent(CacheItem $item): bool
+    public function publishFenced(CacheItem $item, array $reservation): void
     {
-        $tags = $item->getTagGenerations();
+        $expiry = $item->expirationTimestamp();
+        $payload = $this->encodeItem($item, $expiry);
+        $this->atomicTransaction(function () use ($item, $reservation, $expiry, $payload): void {
+            if (CachePayloadCodec::isExpired($expiry) || !$this->atomicTagsCurrent($reservation['tags'])) {
+                return;
+            }
+            $this->fencedStatement(
+                'UPDATE ' . self::TABLE . ' SET payload = CAST(:payload AS BLOB), expires_at = :expiry '
+                . 'WHERE namespace = :namespace AND cache_key = :key AND payload = CAST(:owner AS BLOB) '
+                . 'AND expires_at > ' . self::FENCE_CLOCK,
+                [':namespace' => $this->namespace, ':key' => $this->mapData($item->getKey()), ':owner' => $reservation['owner'],
+                    ':payload' => $payload, ':expiry' => $expiry],
+            );
+        });
+    }
+
+    /**
+     * @internal
+     * @phpstan-param FencedReservation $reservation
+     * @psalm-param FencedReservation $reservation
+     * @throws NodeCacheStorageException
+     */
+    public function releaseFenced(string $key, array $reservation): void
+    {
+        try {
+            $this->assertWritableTransaction();
+            $this->fencedStatement(
+                'DELETE FROM ' . self::TABLE . ' WHERE namespace = :namespace AND cache_key = :key AND payload = CAST(:owner AS BLOB)',
+                [':namespace' => $this->namespace, ':key' => $this->mapData($key), ':owner' => $reservation['owner']],
+            );
+        } finally {
+            --$this->activeFences;
+        }
+    }
+
+    /**
+     * @internal
+     * @param list<string> $tags
+     * @phpstan-return FencedReservation
+     * @psalm-return FencedReservation
+     * @throws CacheBackendException
+     * @throws NodeCacheStorageException
+     * @throws \Random\RandomException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    public function reserveFenced(string $key, array $tags): array
+    {
+        $this->assertWritableTransaction();
+        $mapped = $this->mapData($key);
+        $previous = AdapterValueNormalizer::nullableString($this->fencedStatement(
+            'SELECT payload FROM ' . self::TABLE . ' WHERE namespace = :namespace AND cache_key = :key '
+            . 'AND (expires_at IS NULL OR expires_at > ' . self::FENCE_CLOCK . ')',
+            [':namespace' => $this->namespace, ':key' => $mapped],
+        )->fetchColumn());
+        if ($previous !== null) {
+            $record = $this->decodeStateRecord($previous, $key);
+            if ($record !== null && ($record->namespaceGeneration !== null || $this->atomicTagsCurrent($record->tags))) {
+                throw new CacheBackendException('A node cache resolver cannot reserve publication for this key.');
+            }
+        }
+        $generations = $tags === [] ? [] : $this->getTagGenerations($tags);
+        $this->assertWritableTransaction();
+        if ($this->activeFences >= 128) {
+            throw new CacheBackendException('The node cache reached its active resolver limit.');
+        }
+        $owner = $this->encodeItem($this->createItem($key), null, self::newGeneration());
+        $deadline = microtime(true) + $this->options()->rememberLockLeaseSeconds;
+        $changed = $this->fencedStatement(
+            'INSERT INTO ' . self::TABLE . ' (namespace, cache_key, payload, expires_at) '
+            . 'VALUES (:namespace, :key, CAST(:owner AS BLOB), :deadline) '
+            . 'ON CONFLICT(namespace, cache_key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at '
+            . 'WHERE expires_at <= ' . self::FENCE_CLOCK . ' OR CAST(payload AS BLOB) = CAST(:previous AS BLOB)',
+            [':namespace' => $this->namespace, ':key' => $mapped, ':owner' => $owner, ':deadline' => $deadline, ':previous' => $previous],
+        )->rowCount();
+        if ($changed !== 1) {
+            throw new CacheBackendException('A node cache resolver cannot reserve publication for this key.');
+        }
+        ++$this->activeFences;
+
+        return ['owner' => $owner, 'deadline' => $deadline, 'tags' => $generations];
+    }
+
+    /**
+     * @param array<int|string, string> $tags
+     */
+    private function atomicTagsCurrent(array $tags): bool
+    {
         if ($tags === []) {
             return true;
         }
@@ -130,6 +234,25 @@ trait NodeSqliteAtomicOperations
             throw $failure;
         } finally {
             $this->ownsTransaction = false;
+        }
+    }
+
+    /**
+     * @param array<string, float|int|string|null> $bindings
+     * @psalm-return PDOStatement<*>
+     * @throws NodeCacheStorageException
+     */
+    private function fencedStatement(string $sql, array $bindings): PDOStatement
+    {
+        try {
+            $statement = $this->connection->prepare($sql);
+            if ($statement === false || !$statement->execute($bindings)) {
+                throw new NodeCacheStorageException('Unable to execute a node cache resolver statement.');
+            }
+
+            return $statement;
+        } catch (PDOException $failure) {
+            throw $this->storageException('Unable to execute a node cache resolver statement.', $failure);
         }
     }
 }

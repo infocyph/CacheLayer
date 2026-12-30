@@ -39,6 +39,13 @@ afterEach(function (): void {
     apcu_clear_cache();
 });
 
+test('APCu signed operations preserve rejected native records', function (): void {
+    $legacy = Cache::apcu('apcu-authentication', atomicMode: true);
+    $strict = Cache::apcu('apcu-authentication', new CacheOptions(failOpen: false, integrityKey: random_bytes(32)), atomicMode: true);
+
+    \Infocyph\CacheLayer\Tests\Support\CacheFixture::assertRejectedNativeState($legacy, $strict);
+});
+
 /* ─── convenience get()/set() ─────────────────────────────────────── */
 test('convenience set() and get() (apcu)', function () use (&$apcuFixtureCache): void {
     expect($apcuFixtureCache->get('nope'))->toBeNull()
@@ -113,6 +120,13 @@ test('clear() wipes all entries (apcu)', function () use (&$apcuFixtureCache): v
     $apcuFixtureCache->set('q', '1');
     $apcuFixtureCache->clear();
     expect($apcuFixtureCache->hasItem('q'))->toBeFalse();
+});
+
+test('APCu bulk deletion succeeds for absent and duplicate keys', function () use (&$apcuFixtureCache): void {
+    expect($apcuFixtureCache->set('existing', 23))->toBeTrue()
+        ->and($apcuFixtureCache->deleteMultiple(['existing', 'absent', 'existing']))->toBeTrue()
+        ->and($apcuFixtureCache->has('existing'))->toBeFalse()
+        ->and($apcuFixtureCache->deleteMultiple(['absent']))->toBeTrue();
 });
 
 test('APCu adapter multiFetch()', function () use (&$apcuFixtureCache): void {

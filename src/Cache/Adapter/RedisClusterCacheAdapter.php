@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Infocyph\CacheLayer\Cache\CacheInput;
-use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Support\RedisValueGuard;
 use Psr\Cache\CacheItemInterface;
 use RuntimeException;
 
@@ -35,12 +35,10 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         bool $persistent = false,
         ?object $client = null,
     ) {
-        if ($client === null) {
-            if (!class_exists(\RedisCluster::class)) {
-                throw new RuntimeException('phpredis RedisCluster support is not loaded');
-            }
-            $client = new \RedisCluster(null, $seeds, $timeout, $readTimeout, $persistent);
+        if ($client === null || $client instanceof \RedisCluster) {
+            RedisValueGuard::assertClusterDriver();
         }
+        $client ??= new \RedisCluster(null, $seeds, $timeout, $readTimeout, $persistent);
         foreach (['del', 'eval', 'exists', 'get', 'mget', 'mset', 'multi', 'set', 'setex'] as $method) {
             if (!method_exists($client, $method)) {
                 throw new RuntimeException("Redis Cluster client must expose {$method}().");
@@ -58,7 +56,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
                 return false;
             }
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -76,11 +74,10 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function deleteItems(array $keys): bool
     {
         $this->discardDeferredKeys($keys);
-        $keys = array_values($keys);
 
         return array_all(
-            $this->groupByBucket($keys),
-            fn(array $group): bool => $this->call('del', array_map($this->mapData(...), $group)) !== false,
+            CacheInput::groupByBucket(array_values($keys), self::BUCKET_COUNT),
+            fn(array $group, int $bucket): bool => $this->call('del', $this->bucketKeys($bucket, ':d:', $group)) !== false,
         );
     }
 
@@ -96,12 +93,11 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function getItem(string $key): CacheItem
     {
-        $bucket = $this->bucket($key);
-        $values = $this->call('mget', [$this->generationKey($bucket), $this->mapData($key)]);
-        $values = is_array($values) ? array_values($values) : [];
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
+        $values = $this->readBatch([$this->generationKey($bucket), $this->prefix($bucket) . ':d:' . $key]);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $blob = $values[1] ?? null;
-        $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
+        $record = is_string($blob) ? $this->decodeStateRecord($blob, $key) : null;
         if ($record !== null && $record->namespaceGeneration === $generation) {
             return $this->genericItemFromRecord($key, $record);
         }
@@ -118,12 +114,12 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function getTagGenerations(array $tags): array
     {
         $generations = [];
-        foreach ($this->groupByBucket($tags) as $group) {
-            $values = $this->call('mget', array_map($this->mapTag(...), $group));
-            $values = is_array($values) ? array_values($values) : [];
+        foreach (CacheInput::groupByBucket($tags, self::BUCKET_COUNT) as $bucket => $group) {
+            $physical = $this->bucketKeys($bucket, ':m:tag:', $group);
+            $values = $this->readBatch($physical);
             foreach ($group as $index => $tag) {
                 $generations[$tag] = $this->initializeGeneration(
-                    $this->mapTag($tag),
+                    $physical[$index],
                     $values[$index] ?? null,
                     'Unable to initialize Redis Cluster tag generation.',
                 );
@@ -131,16 +127,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         }
 
         return $generations;
-    }
-
-    /**
-     * @throws RuntimeException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
     }
 
     /**
@@ -153,7 +139,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function multiFetch(array $keys): array
     {
         $items = [];
-        foreach ($this->groupByBucket($keys) as $bucket => $group) {
+        foreach (CacheInput::groupByBucket($keys, self::BUCKET_COUNT) as $bucket => $group) {
             $items += $this->fetchBucket($bucket, $group);
         }
 
@@ -169,10 +155,11 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        foreach ($this->groupByBucket($tags) as $group) {
+        foreach (CacheInput::groupByBucket($tags, self::BUCKET_COUNT) as $bucket => $group) {
+            $prefix = $this->prefix($bucket) . ':m:tag:';
             $generations = [];
             foreach ($group as $tag) {
-                $generations[$this->mapTag($tag)] = self::newGeneration();
+                $generations[$prefix . $tag] = self::newGeneration();
             }
             if (!$this->call('mset', $generations)) {
                 return false;
@@ -197,13 +184,15 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
             return $this->deleteItem($item->getKey());
         }
-        $bucket = $this->bucket($item->getKey());
+        $key = $item->getKey();
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
+        $physical = $this->prefix($bucket) . ':d:' . $key;
         $generation = $this->namespaceGeneration($bucket);
         $blob = $this->encodeItem($item, $expiration['expiresAt'], $generation);
 
         return (bool) ($expiration['ttl'] === null
-            ? $this->call('set', $this->mapData($item->getKey()), $blob)
-            : $this->call('setex', $this->mapData($item->getKey()), max(1, $expiration['ttl']), $blob));
+            ? $this->call('set', $physical, $blob)
+            : $this->call('setex', $physical, max(1, $expiration['ttl']), $blob));
     }
 
     /**
@@ -225,9 +214,19 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         );
     }
 
-    private function bucket(string $key): int
+    /**
+     * @param list<string> $keys
+     * @return list<string>
+     */
+    private function bucketKeys(int $bucket, string $type, array $keys): array
     {
-        return hexdec(substr(hash('xxh3', $key), 0, 8)) % self::BUCKET_COUNT;
+        $prefix = $this->prefix($bucket) . $type;
+        $physical = [];
+        foreach ($keys as $key) {
+            $physical[] = $prefix . $key;
+        }
+
+        return $physical;
     }
 
     private function call(string $method, mixed ...$arguments): mixed
@@ -246,6 +245,17 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     }
 
     /**
+     * @param list<string> $arguments
+     * @throws RuntimeException
+     */
+    private function evaluateScript(string $script, array $arguments, int $numKeys): mixed
+    {
+        return $this->cluster instanceof \RedisCluster
+            ? RedisValueGuard::evaluateScript($this->cluster, $script, $arguments, $numKeys, $this->options()->redisScriptCache)
+            : $this->call('eval', $script, $arguments, $numKeys);
+    }
+
+    /**
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
@@ -253,14 +263,17 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function fetchBucket(int $bucket, array $keys): array
     {
-        $physical = [$this->generationKey($bucket), ...array_map($this->mapData(...), $keys)];
-        $values = $this->call('mget', $physical);
-        $values = is_array($values) ? array_values($values) : [];
+        $prefix = $this->prefix($bucket);
+        $physical = [$prefix . ':m:generation'];
+        foreach ($keys as $key) {
+            $physical[] = $prefix . ':d:' . $key;
+        }
+        $values = $this->readBatch($physical);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $items = [];
         foreach ($keys as $index => $key) {
             $blob = $values[$index + 1] ?? null;
-            $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
+            $record = is_string($blob) ? $this->decodeStateRecord($blob, $key) : null;
             if ($record !== null && $record->namespaceGeneration === $generation) {
                 $items[$key] = $this->genericItemFromRecord($key, $record);
 
@@ -278,20 +291,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     }
 
     /**
-     * @param list<string> $keys
-     * @return array<int, list<string>>
-     */
-    private function groupByBucket(array $keys): array
-    {
-        $groups = [];
-        foreach ($keys as $key) {
-            $groups[$this->bucket($key)][] = $key;
-        }
-
-        return $groups;
-    }
-
-    /**
      * @param array<string, CacheItemInterface> $items
      * @return array<int, list<CacheItemInterface>>
      */
@@ -299,7 +298,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     {
         $groups = [];
         foreach ($items as $item) {
-            $groups[$this->bucket($item->getKey())][] = $item;
+            $groups[CacheInput::bucket($item->getKey(), self::BUCKET_COUNT)][] = $item;
         }
 
         return $groups;
@@ -328,12 +327,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
 
     private function mapData(string $key): string
     {
-        return $this->prefix($this->bucket($key)) . ':d:' . $key;
-    }
-
-    private function mapTag(string $tag): string
-    {
-        return $this->prefix($this->bucket($tag)) . ':m:tag:' . $tag;
+        return $this->prefix(CacheInput::bucket($key, self::BUCKET_COUNT)) . ':d:' . $key;
     }
 
     /**
@@ -357,23 +351,26 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     }
 
     /**
+     * @param list<string> $keys
+     * @return list<mixed>
      * @throws RuntimeException
      */
-    private function recordTagsAreCurrent(CacheRecord $record): bool
+    private function readBatch(array $keys, bool $atomic = false): array
     {
-        if ($record->tags === []) {
-            return true;
+        $count = count($keys);
+        $cluster = $this->cluster;
+        if ($cluster instanceof \RedisCluster && !$atomic && $this->strictBackendErrors
+            && !RedisValueGuard::usesImmediateRawCommands($cluster)) {
+            return array_map(static fn(string $key): ?string => RedisValueGuard::read($cluster, $key), $keys);
+        }
+        if ($this->requiresValidRecords || (($atomic || $this->strictBackendErrors) && $cluster instanceof \RedisCluster)) {
+            return AdapterValueNormalizer::requireBatch(
+                $this->evaluateScript(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $keys, $count),
+                $count,
+            );
         }
 
-        $current = $this->getTagGenerations(array_map(static fn(int|string $tag): string => (string) $tag, array_keys($record->tags)));
-        foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($current[$tag] ?? null) !== $generation) {
-                return false;
-            }
-        }
-
-        return true;
+        return AdapterValueNormalizer::requireBatch($this->call('mget', $keys), $count);
     }
 
     /**
@@ -384,23 +381,25 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function saveBucket(int $bucket, array $items): bool
     {
+        $prefix = $this->prefix($bucket) . ':d:';
         $generation = $this->namespaceGeneration($bucket);
         $plain = [];
         $expiring = [];
         foreach ($items as $item) {
+            $physical = $prefix . $item->getKey();
             $expiration = CachePayloadCodec::expirationFromItem($item);
             if ($expiration['ttl'] !== null && $expiration['ttl'] <= 0) {
-                $this->call('del', $this->mapData($item->getKey()));
+                $this->call('del', $physical);
 
                 continue;
             }
             $blob = $this->encodeItem($item, $expiration['expiresAt'], $generation);
             if ($expiration['ttl'] === null) {
-                $plain[$this->mapData($item->getKey())] = $blob;
+                $plain[$physical] = $blob;
 
                 continue;
             }
-            $expiring[] = [$this->mapData($item->getKey()), $expiration['ttl'], $blob];
+            $expiring[] = [$physical, $expiration['ttl'], $blob];
         }
 
         if ($plain !== [] && !$this->call('mset', $plain)) {

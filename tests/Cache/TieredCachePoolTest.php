@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
+use Fiber;
 use FilesystemIterator;
+use Generator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionClass;
 use ReflectionProperty;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 
 $tieredFixtureCache = Cache::nullStore();
@@ -38,6 +42,204 @@ test('tiered adapter promotes value from lower tier to upper tier', function () 
 
     expect($tieredFixtureCache->get('promote'))->toBe('from-l2')
         ->and($tieredFixtureL1->getItem('promote')->isHit())->toBeTrue();
+});
+
+test('upper tier TTL caps apply to writes and promotions without extending a shorter deadline', function (): void {
+    $l1 = new ArrayCacheAdapter('tier-ttl-l1');
+    $l2 = new ArrayCacheAdapter('tier-ttl-l2');
+    $authority = new ArrayCacheAdapter('tier-ttl-authority');
+    $cache = Cache::tiered([$l1, $l2, $authority], upperTierTtlSeconds: [30, 120]);
+    $expiresAt = time() + 5;
+
+    expect($cache->set('single', 'value'))->toBeTrue()
+        ->and($cache->setMultiple(['bulk-a' => false, 'bulk-b' => null]))->toBeTrue()
+        ->and($cache->save($cache->getItem('short')->set('short')->expiresAt(new \DateTimeImmutable()->setTimestamp($expiresAt))))->toBeTrue();
+
+    foreach (['single', 'bulk-a', 'bulk-b'] as $key) {
+        expect($l1->getItem($key)->ttlSeconds())->toBeGreaterThan(0)->toBeLessThanOrEqual(30)
+            ->and($l2->getItem($key)->ttlSeconds())->toBeGreaterThan(30)->toBeLessThanOrEqual(120)
+            ->and($authority->getItem($key)->expirationTimestamp())->toBeNull();
+    }
+    expect($l1->getItem('short')->expirationTimestamp())->toBe($expiresAt)
+        ->and($l2->getItem('short')->expirationTimestamp())->toBe($expiresAt)
+        ->and($authority->getItem('short')->expirationTimestamp())->toBe($expiresAt);
+
+    $l1->clear();
+    $l2->clear();
+
+    expect($cache->get('single'))->toBe('value')
+        ->and($cache->getMultiple(['bulk-a', 'bulk-b']))->toBe(['bulk-a' => false, 'bulk-b' => null])
+        ->and($l1->getItem('single')->ttlSeconds())->toBeGreaterThan(0)->toBeLessThanOrEqual(30)
+        ->and($l2->getItem('bulk-a')->ttlSeconds())->toBeGreaterThan(30)->toBeLessThanOrEqual(120)
+        ->and($l1->getItem('bulk-b')->isHit())->toBeTrue();
+});
+
+test('tiered reads can disable promotion without changing writes', function (): void {
+    $upper = new ArrayCacheAdapter('tier-no-promotion-upper');
+    $lower = new ArrayCacheAdapter('tier-no-promotion-lower');
+    $cache = Cache::tiered([$upper, $lower], promoteOnRead: false);
+    $lower->save($lower->createItem('single')->set('single'));
+    $lower->save($lower->createItem('bulk')->set('bulk'));
+
+    expect($cache->get('single'))->toBe('single')
+        ->and($cache->getMultiple(['bulk']))->toBe(['bulk' => 'bulk'])
+        ->and($upper->hasItem('single'))->toBeFalse()
+        ->and($upper->hasItem('bulk'))->toBeFalse()
+        ->and($cache->set('write', true))->toBeTrue()
+        ->and($upper->hasItem('write'))->toBeTrue();
+});
+
+test('request memo scopes isolate lookups and invalidate local values on scoped mutations', function (): void {
+    $cache = Cache::memory('request-memo-test');
+    expect($cache->set('entry', 'first'))->toBeTrue();
+
+    $retired = $cache->withRequestMemo(function (Cache $request) use ($cache): Cache {
+        expect($request->get('entry'))->toBe('first')
+            ->and($cache->set('entry', 'another request'))->toBeTrue()
+            ->and($request->get('entry'))->toBe('first')
+            ->and($cache->withRequestMemo(static fn(Cache $peer): mixed => $peer->get('entry')))->toBe('another request')
+            ->and($request->set('entry', 'local write'))->toBeTrue()
+            ->and($request->get('entry'))->toBe('local write')
+            ->and($request->delete('entry'))->toBeTrue()
+            ->and($request->get('entry', 'missing'))->toBe('missing');
+
+        expect($request->setTagged('tagged', null, ['group']))->toBeTrue()
+            ->and($request->getMultiple(['tagged'], 'missing'))->toBe(['tagged' => null])
+            ->and($request->invalidateTag('group'))->toBeTrue()
+            ->and($request->get('tagged', 'missing'))->toBe('missing')
+            ->and($request->set('entry', 'scoped'))->toBeTrue()
+            ->and($request->get('entry'))->toBe('scoped');
+
+        return $request;
+    });
+
+    expect($cache->set('entry', 'after scope'))->toBeTrue()
+        ->and($retired->get('entry'))->toBe('after scope')
+        ->and($retired->set('entry', 'through retired scope'))->toBeTrue()
+        ->and($cache->get('entry'))->toBe('through retired scope');
+});
+
+test('request memo teardown retires a suspended promotion after an exception', function (): void {
+    $cache = Cache::memory('request-memo-fiber', new CacheOptions(allowObjects: true));
+    expect($cache->set('entry', new PausingArrayCacheValue(pauseOnRead: true, pauseOnWriteAfterRead: true)))->toBeTrue();
+
+    $escaped = null;
+    $reader = null;
+    expect(function () use ($cache, &$escaped, &$reader): void {
+        $cache->withRequestMemo(function (Cache $request) use (&$escaped, &$reader): never {
+            $escaped = $request;
+            $reader = new Fiber(static fn(): mixed => $request->get('entry'));
+            $reader->start();
+            expect($reader->isSuspended())->toBeTrue();
+            $reader->resume();
+            expect($reader->isSuspended())->toBeTrue();
+
+            throw new \RuntimeException('request failed');
+        });
+    })->toThrow(\RuntimeException::class, 'request failed');
+    if (!$escaped instanceof Cache || !$reader instanceof Fiber) {
+        throw new \RuntimeException('Expected a suspended scope fixture.');
+    }
+
+    expect($cache->set('entry', 'current'))->toBeTrue();
+    $reader->resume();
+    expect($reader->isTerminated())->toBeTrue()
+        ->and($escaped->get('entry'))->toBe('current')
+        ->and($cache->set('entry', 'next'))->toBeTrue()
+        ->and($escaped->get('entry'))->toBe('next');
+});
+
+test('authority-only construction initializes only the final tier', function (): void {
+    $tiers = [
+        ['driver' => 'unavailable-upper'],
+        ['driver' => 'memory', 'namespace' => 'authority-only-init'],
+    ];
+    $cache = Cache::tiered($tiers, authoritativeOnly: true);
+
+    expect($cache->set('entry', 'authority'))->toBeTrue()
+        ->and($cache->get('entry'))->toBe('authority')
+        ->and($cache->atomic())->toBeInstanceOf(\Infocyph\CacheLayer\Cache\AtomicCacheInterface::class)
+        ->and(fn(): Cache => Cache::tiered($tiers))->toThrow(CacheInvalidArgumentException::class);
+});
+
+test('disposable tier reads can bypass and reconcile upper pools without clearing the authority', function (): void {
+    $upper = new ArrayCacheAdapter('recovery-upper');
+    $authority = new ArrayCacheAdapter('recovery-authority');
+    $cache = Cache::tiered([$upper, $authority]);
+    $upper->save($upper->createItem('record')->set('stale'));
+    $authority->save($authority->createItem('record')->set('current'));
+
+    expect($cache->get('record'))->toBe('stale');
+    $cache->bypassUpperTierReads();
+    expect($cache->get('record'))->toBe('current')
+        ->and($cache->getMultiple(['record', 'missing']))->toBe(['record' => 'current', 'missing' => null])
+        ->and($upper->getItem('record')->get())->toBe('stale')
+        ->and($cache->reconcileUpperTiers())->toBeTrue()
+        ->and($upper->getItem('record')->isHit())->toBeFalse()
+        ->and($authority->getItem('record')->get())->toBe('current')
+        ->and($cache->get('record'))->toBe('current')
+        ->and($upper->getItem('record')->get())->toBe('current');
+});
+
+test('tier recovery rejects an upper pool that is also the authority', function (): void {
+    $pool = new ArrayCacheAdapter('recovery-alias');
+    $cache = Cache::tiered([$pool, $pool]);
+    $pool->save($pool->createItem('record')->set('current'));
+
+    expect($cache->reconcileUpperTiers())->toBeFalse()
+        ->and($pool->getItem('record')->get())->toBe('current');
+});
+
+test('authority-only peers ignore independent upper entries across mutation and recovery', function (): void {
+    $upper = new ArrayCacheAdapter('tier-peer-upper');
+    $otherUpper = new ArrayCacheAdapter('tier-peer-other-upper');
+    $authority = new ArrayCacheAdapter('tier-peer-authority');
+    $ordinary = Cache::tiered([$upper, $authority]);
+    $writer = Cache::tiered([$otherUpper, $authority]);
+    $strict = Cache::tiered([$upper, $authority], authoritativeOnly: true);
+
+    expect($ordinary->set('shared', 'earlier'))->toBeTrue()
+        ->and($writer->set('shared', 'current'))->toBeTrue()
+        ->and($strict->get('shared'))->toBe('current')
+        ->and($writer->delete('shared'))->toBeTrue()
+        ->and($strict->has('shared'))->toBeFalse()
+        ->and($writer->clear())->toBeTrue()
+        ->and($strict->getMultiple(['shared']))->toBe(['shared' => null]);
+});
+
+test('tier TTL configuration rejects a nonpositive cap or a cap on the authority', function (): void {
+    $tiers = [new ArrayCacheAdapter('invalid-cap-upper'), new ArrayCacheAdapter('invalid-cap-authority')];
+
+    expect(fn(): Cache => Cache::tiered($tiers, upperTierTtlSeconds: [0]))
+        ->toThrow(\InvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::tiered($tiers, upperTierTtlSeconds: [1 => 5]))
+        ->toThrow(\InvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::tiered($tiers, authoritativeOnly: true, upperTierTtlSeconds: [5]))
+        ->toThrow(\InvalidArgumentException::class);
+});
+
+test('detailed tier metrics count examined keys and promotion outcomes', function (): void {
+    $upper = new ArrayCacheAdapter('metrics-upper', maxRetainedBytes: 256);
+    $lower = new ArrayCacheAdapter('metrics-authority');
+    $cache = Cache::tiered([$upper, $lower], options: new CacheOptions(detailedMetrics: true));
+    $large = str_repeat('a', 4_096);
+    $lower->save($lower->createItem('first')->set('first'));
+    $lower->save($lower->createItem('batch')->set('batch'));
+    $lower->save($lower->createItem('large')->set($large));
+
+    expect($cache->get('first'))->toBe('first')
+        ->and($cache->get('first'))->toBe('first')
+        ->and($cache->getMultiple(['batch', 'missing']))->toBe(['batch' => 'batch', 'missing' => null])
+        ->and($cache->get('large'))->toBe($large);
+
+    $metrics = $cache->exportMetrics()['tiered'] ?? [];
+    expect($metrics['tier_0_hits'] ?? 0)->toBe(1)
+        ->and($metrics['tier_0_misses'] ?? 0)->toBe(4)
+        ->and($metrics['tier_1_hits'] ?? 0)->toBe(3)
+        ->and($metrics['tier_1_misses'] ?? 0)->toBe(1)
+        ->and($metrics['tier_0_promoted_keys'] ?? 0)->toBe(2)
+        ->and($metrics['tier_0_failed_promotion_keys'] ?? 0)->toBe(1)
+        ->and($metrics['promotion_batch'] ?? 0)->toBe(1);
 });
 
 test('tiered cache supports descriptor array tiers', function () {
@@ -106,20 +308,30 @@ test('tiered bulk reads preserve numeric-string logical keys', function () {
     $l2 = new ArrayCacheAdapter('numeric-tier');
     $cache = Cache::tiered([$l1, $l2], writeToL1: false);
 
-    foreach (['0', '123', '-1', '01'] as $key) {
+    $outsideIntegerRange = (string) PHP_INT_MAX . '0';
+    foreach (['0', '123', '-1', '01', '-0', $outsideIntegerRange] as $key) {
         expect($cache->set($key, 'value-' . $key))->toBeTrue();
     }
+    expect($cache->set('null', null))->toBeTrue();
 
+    $keys = static function () use ($outsideIntegerRange): Generator {
+        yield from ['0', '123', 'missing', '-1', '01', '-0', $outsideIntegerRange, '123', 'null'];
+    };
     $actual = [];
-    foreach ($cache->getMultiple(['0', '123', '-1', '01']) as $key => $value) {
+    foreach ($cache->getMultiple($keys(), 'default') as $key => $value) {
         $actual[] = [$key, $value];
     }
 
     expect($actual)->toBe([
         ['0', 'value-0'],
         ['123', 'value-123'],
+        ['missing', 'default'],
         ['-1', 'value--1'],
         ['01', 'value-01'],
+        ['-0', 'value--0'],
+        [$outsideIntegerRange, 'value-' . $outsideIntegerRange],
+        ['123', 'value-123'],
+        ['null', null],
     ]);
 });
 
@@ -177,9 +389,15 @@ test('tier mutation failures fence reads until a complete clear', function (stri
         }
         $expected = $l2->getItem('x')->get();
         expect($cache->get('x'))->toBe($expected);
+        $l1->failure = 'clear';
+        $l1->throws = false;
+        expect($cache->reconcileUpperTiers())->toBeFalse()
+            ->and($cache->get('x'))->toBe($expected);
         $l1->failure = null;
         $cache->set('unrelated', 'recovered');
         expect($cache->get('x'))->toBe($expected)
+            ->and($cache->reconcileUpperTiers())->toBeTrue()
+            ->and($cache->get('x'))->toBe($expected)
             ->and($cache->clear())->toBeTrue()
             ->and($l1->getItem('x')->isHit())->toBeFalse()
             ->and($cache->get('x'))->toBeNull();
@@ -261,4 +479,132 @@ test('tiered atomic operations require authoritative-only reads', function (): v
         ->and($cache->get('key'))->toBe(2)
         ->and($atomic->getAndDelete('key'))->toBe(2)
         ->and($cache->has('key'))->toBeFalse();
+});
+
+test('tiered reads do not promote a lower-tier hit overtaken by invalidation', function (bool $bulk, bool $tag): void {
+    $upper = new ArrayCacheAdapter('tiered-promotion-race');
+    $lower = new ArrayCacheAdapter('tiered-promotion-race');
+    $cache = Cache::tiered([$upper, $lower], options: new CacheOptions(allowObjects: true));
+    expect($lower->save($lower->createItem('item')->set(new PausingArrayCacheValue(pauseOnRead: true))))->toBeTrue();
+    $reader = new Fiber(fn(): mixed => $bulk ? $cache->getMultiple(['item']) : $cache->get('item'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue()
+        ->and($tag ? $cache->invalidateTag('group') : $cache->delete('item'))->toBeTrue();
+    $reader->resume();
+
+    $stored = new ReflectionProperty($upper, 'store');
+    expect($stored->getValue($upper))->toBe([]);
+})->with([[false, false], [true, false], [false, true], [true, true]]);
+
+test('tiered promotion overtaken by a clear cannot reopen a stale upper tier', function (): void {
+    $upper = new ArrayCacheAdapter('tiered-promotion-overlap');
+    $lower = new ArrayCacheAdapter('tiered-promotion-overlap');
+    $cache = Cache::tiered([$upper, $lower], options: new CacheOptions(allowObjects: true));
+    $value = new PausingArrayCacheValue(pauseOnRead: true, pauseOnWriteAfterRead: true);
+    expect($lower->save($lower->createItem('item')->set($value)))->toBeTrue();
+
+    $reader = new Fiber(fn(): mixed => $cache->get('item'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue();
+    $reader->resume();
+    expect($reader->isSuspended())->toBeTrue()
+        ->and($cache->clear())->toBeTrue();
+    $reader->resume();
+
+    expect($upper->save($upper->createItem('item')->set('stale upper value')))->toBeTrue()
+        ->and($cache->get('item', 'miss'))->toBe('miss')
+        ->and($cache->clear())->toBeTrue()
+        ->and($upper->save($upper->createItem('item')->set('fresh upper value')))->toBeTrue()
+        ->and($cache->get('item'))->toBe('fresh upper value');
+});
+
+test('tiered promotion admits single and bulk lower hits by logical key', function (): void {
+    $upper = new ArrayCacheAdapter('promotion-admission-upper');
+    $lower = new ArrayCacheAdapter('promotion-admission-authority');
+    $cache = Cache::tiered([$upper, $lower], promoteKey: static fn(string $key): bool => str_starts_with($key, 'shared.'));
+    $authority = new Cache($lower, namespace: 'tiered');
+    expect($authority->setMultiple(['shared.single' => 1, 'private.single' => 2, 'shared.bulk' => 3, 'private.bulk' => null]))
+        ->toBeTrue()
+        ->and($cache->get('private.single'))->toBe(2)
+        ->and($cache->get('shared.single'))->toBe(1)
+        ->and($cache->getMultiple(['private.bulk', 'shared.bulk'], 'missing'))->toBe(['private.bulk' => null, 'shared.bulk' => 3])
+        ->and($upper->hasItem('private.single'))->toBeFalse()
+        ->and($upper->hasItem('private.bulk'))->toBeFalse()
+        ->and($upper->hasItem('shared.single'))->toBeTrue()
+        ->and($upper->hasItem('shared.bulk'))->toBeTrue();
+});
+
+test('tiered promotion skips stale selection after a synchronous or suspended mutation', function (bool $suspend): void {
+    $upper = new ArrayCacheAdapter('promotion-selection-upper');
+    $lower = new ArrayCacheAdapter('promotion-selection-authority');
+    $cache = Cache::nullStore();
+    $cache = Cache::tiered([$upper, $lower], promoteKey: static function () use (&$cache, $suspend): bool {
+        if ($suspend) {
+            Fiber::suspend();
+        } else {
+            expect($cache->delete('value'))->toBeTrue();
+        }
+
+        return true;
+    });
+    $authority = new Cache($lower, namespace: 'tiered');
+    expect($authority->set('value', 'old'))->toBeTrue();
+
+    if ($suspend) {
+        $read = new Fiber(fn(): mixed => $cache->get('value'));
+        $read->start();
+        expect($read->isSuspended())->toBeTrue()
+            ->and($cache->delete('value'))->toBeTrue();
+        $read->resume();
+        expect($read->getReturn())->toBe('old');
+    } else {
+        expect($cache->get('value'))->toBe('old');
+    }
+
+    expect($upper->hasItem('value'))->toBeFalse()
+        ->and($cache->get('value', 'miss'))->toBe('miss');
+})->with([false, true]);
+
+test('tiered promotion permits a reentrant lower read without invoking admission recursively', function (): void {
+    $upper = new ArrayCacheAdapter('promotion-reentrant-upper');
+    $lower = new ArrayCacheAdapter('promotion-reentrant-authority');
+    $cache = Cache::nullStore();
+    $calls = [];
+    $cache = Cache::tiered([$upper, $lower], promoteKey: static function (string $key) use (&$cache, &$calls): bool {
+        $calls[] = $key;
+        expect($cache->get('inner'))->toBe('inner value');
+
+        return true;
+    });
+    $authority = new Cache($lower, namespace: 'tiered');
+    expect($authority->setMultiple(['outer' => 'outer value', 'inner' => 'inner value']))->toBeTrue()
+        ->and($cache->get('outer'))->toBe('outer value')
+        ->and($upper->hasItem('outer'))->toBeTrue()
+        ->and($upper->hasItem('inner'))->toBeFalse()
+        ->and($calls)->toBe(['outer']);
+});
+
+test('reconciliation overtaking a suspended promotion leaves later reads on the authority', function (): void {
+    $upper = new ArrayCacheAdapter('recovery-promotion-upper');
+    $authority = new ArrayCacheAdapter('recovery-promotion-authority');
+    $cache = Cache::tiered([$upper, $authority], options: new CacheOptions(allowObjects: true));
+    $stale = new PausingArrayCacheValue(pauseOnRead: true, pauseOnWriteAfterRead: true);
+    expect($authority->save($authority->createItem('item')->set($stale)))->toBeTrue();
+
+    $reader = new Fiber(fn(): mixed => $cache->get('item'));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue();
+    $reader->resume();
+    expect($reader->isSuspended())->toBeTrue();
+
+    $cache->bypassUpperTierReads();
+    expect($authority->save($authority->createItem('item')->set('current')))->toBeTrue()
+        ->and($cache->reconcileUpperTiers())->toBeTrue()
+        ->and($cache->get('item'))->toBe('current');
+    $reader->resume();
+
+    expect($cache->getMultiple(['item']))->toBe(['item' => 'current'])
+        ->and($cache->reconcileUpperTiers())->toBeTrue()
+        ->and($upper->getItem('item')->isHit())->toBeFalse()
+        ->and($authority->getItem('item')->get())->toBe('current');
 });

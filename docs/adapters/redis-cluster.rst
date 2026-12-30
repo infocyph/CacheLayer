@@ -10,7 +10,7 @@ Factory:
 
 Requirements:
 
-* RedisCluster support via ``ext-redis``, or
+* RedisCluster support via phpredis 6.3.0 or later, or
 * injected client exposing ``get``, ``set``, ``setex``, ``del``, ``exists``,
   ``incr``, ``mget``, ``mset``, and ``eval``
 
@@ -44,7 +44,46 @@ Use dedicated untagged coordination keys for these primitives. If a backend
 failure must be distinguishable from an ordinary conditional miss, construct
 the cache with ``failOpen: false``.
 
-Useful when using Redis Cluster topology.
+During slot migration, phpredis follows Redis ``ASK`` and ``MOVED`` replies.
+If the data and generation keys are temporarily split between primaries,
+Redis can reject a multi-key read. Strict mode reports that failed batch as a
+backend exception. The default mode uses the caller's fallback. Reads recover
+once the relevant keys reside on the same primary.
+
+With ``CacheOptions(redisScriptCache: true)``, native cluster clients obtain
+the identifier with ``SCRIPT LOAD`` and route ``EVALSHA`` to the slot owner. A confirmed
+``NOSCRIPT`` retries with ``EVAL`` on that slot, including after a script
+flush or promotion. Grant these commands in the Redis ACL. An ambiguous
+transport failure follows the configured backend failure policy.
+
+Fenced resolution
+-----------------
+
+``rememberFenced()`` supports untagged keys and tags that share the key's
+CacheLayer bucket. It requires a native phpredis client that executes
+commands immediately, reads primaries, and has serializer, compression and
+additional key prefixes disabled. Other tag sets are rejected before the
+resolver runs. The bucket generation, lease owner, and tag generations are
+checked together in the publishing script. A peer write, delete, clear, or
+tag invalidation revokes the older publication. Use one consistent group of
+peers across deployment changes. The native smoke keeps the connection open
+through graceful promotion and primary shutdown. Each seed must advertise
+the replica in its slot map before the client opens. If phpredis reports
+incomplete master data, open a client against the converged topology.
+After the replica has
+acknowledged a reservation, the promoted primary rechecks the lease and tag
+generations before publishing. Durability of unacknowledged writes during
+abrupt failover depends on Redis replication.
+
+Native cache and counter construction reject phpredis versions older than
+6.3.0 because phpredis 6.2.0 can terminate the PHP process during redirection
+after promotion. A transport failure during a mutation can hide a committed
+write. Strict mode reports a backend exception and CacheLayer avoids replaying
+the mutation. A confirmed ``NOSCRIPT`` is safe to reload and execute.
+
+With ``failOpen: false`` and an integrity key, conditional operations reject
+invalid records before replacing or consuming them. A namespace that contains
+unsigned records needs to be cleared or migrated before enabling this mode.
 
 Example
 -------

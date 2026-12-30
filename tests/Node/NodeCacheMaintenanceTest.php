@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Tests\Node;
 
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
+use Infocyph\CacheLayer\Node\Exception\NodeCacheConfigurationException;
 use Infocyph\CacheLayer\Node\Maintenance\NodeCacheMaintenance;
 use Infocyph\CacheLayer\Node\Maintenance\NodeCachePruner;
+use Infocyph\CacheLayer\Node\NodeCache;
 use Infocyph\CacheLayer\Node\NodeCacheConfig;
+use Infocyph\CacheLayer\Tests\Support\CacheFixture;
 use FilesystemIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -65,4 +70,30 @@ it('runs one bounded prune checkpoint and optimize maintenance unit', function (
             $connection,
             "SELECT COUNT(*) FROM cachelayer_node_entries WHERE cache_key = 'expired'",
         ))->toBe(0);
+});
+
+it('enforces Node SQLite data pages and applies the configured WAL budgets', function () use (&$maintenanceFixtureConfig): void {
+    $config = new NodeCacheConfig(
+        $maintenanceFixtureConfig->sqliteFile,
+        apcuEnabled: false,
+        options: new CacheOptions(failOpen: false),
+        maxDatabasePages: 16,
+        walAutoCheckpointPages: 4,
+        journalSizeLimitBytes: 8_192,
+    );
+    $probe = NodeSqliteConnection::create($config);
+    expect(CacheFixture::countRows($probe, 'PRAGMA max_page_count'))->toBe(16)
+        ->and(CacheFixture::countRows($probe, 'PRAGMA wal_autocheckpoint'))->toBe(4)
+        ->and(CacheFixture::countRows($probe, 'PRAGMA journal_size_limit'))->toBe(8_192);
+
+    $pageBytes = CacheFixture::countRows($probe, 'PRAGMA page_size');
+    $cache = NodeCache::create($config);
+    expect($cache->set('seed', 'kept'))->toBeTrue()
+        ->and(fn(): bool => $cache->set('over-budget', str_repeat('x', $pageBytes * 17)))
+        ->toThrow(CacheBackendException::class)
+        ->and($cache->get('seed'))->toBe('kept')
+        ->and($cache->has('over-budget'))->toBeFalse()
+        ->and(CacheFixture::countRows($probe, 'PRAGMA page_count'))->toBeLessThanOrEqual(16)
+        ->and(fn() => NodeSqliteConnection::create(new NodeCacheConfig($config->sqliteFile, maxDatabasePages: 1)))
+        ->toThrow(NodeCacheConfigurationException::class);
 });

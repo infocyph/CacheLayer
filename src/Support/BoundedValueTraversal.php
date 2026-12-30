@@ -13,11 +13,22 @@ final class BoundedValueTraversal
 
     private const int MAX_NODES = 65_536;
 
-    /** @throws InvalidArgumentException */
-    public static function assertSafe(mixed $value): void
+    public static function accountedBytes(mixed $value, int $limit): ?int
+    {
+        $remaining = $limit;
+        $nodes = 0;
+
+        return self::charge($value, 0, $remaining, $nodes) ? $limit - $remaining : null;
+    }
+
+    /**
+     * @param (callable(mixed): void)|null $validateLeaf
+     * @throws InvalidArgumentException
+     */
+    public static function assertSafe(mixed $value, ?callable $validateLeaf = null): void
     {
         $nodes = 0;
-        self::visit($value, 0, [], $nodes);
+        self::visit($value, 0, [], $nodes, $validateLeaf);
     }
 
     /**
@@ -37,6 +48,36 @@ final class BoundedValueTraversal
         if ($nodes > self::MAX_NODES) {
             throw new InvalidArgumentException('The value graph exceeds the supported traversal budget.');
         }
+    }
+
+    private static function charge(mixed $value, int $depth, int &$remaining, int &$nodes): bool
+    {
+        $bytes = match (true) {
+            is_string($value) => max(1, strlen($value)),
+            is_int($value), is_float($value) => 8,
+            $value === null, is_bool($value), is_array($value) => 1,
+            default => null,
+        };
+        if ($bytes === null || $bytes > $remaining || $depth > self::MAX_DEPTH || ++$nodes > self::MAX_NODES) {
+            return false;
+        }
+        $remaining -= $bytes;
+
+        return !is_array($value) || self::chargeArray($value, $depth, $remaining, $nodes);
+    }
+
+    /** @param array<mixed> $values */
+    private static function chargeArray(array $values, int $depth, int &$remaining, int &$nodes): bool
+    {
+        return array_all($values, static function (mixed $value, int|string $key) use ($values, $depth, &$remaining, &$nodes): bool {
+            $keyBytes = is_int($key) ? 8 : max(1, strlen($key));
+            if ($keyBytes > $remaining || ReflectionReference::fromArrayElement($values, $key) !== null) {
+                return false;
+            }
+            $remaining -= $keyBytes;
+
+            return self::charge($value, $depth + 1, $remaining, $nodes);
+        });
     }
 
     /**
@@ -63,6 +104,7 @@ final class BoundedValueTraversal
 
     /**
      * @param array<string,true> $references
+     * @param (callable(mixed): void)|null $validateLeaf
      * @throws InvalidArgumentException
      */
     private static function visit(
@@ -70,20 +112,25 @@ final class BoundedValueTraversal
         int $depth,
         array $references,
         int &$nodes,
+        ?callable $validateLeaf,
     ): void {
         self::assertNodeBudget(++$nodes);
         if (!is_array($value)) {
+            if ($validateLeaf !== null) {
+                $validateLeaf($value);
+            }
+
             return;
         }
 
         self::assertDepth($depth, $value);
         foreach ($value as $key => $item) {
-            self::assertNodeBudget($nodes + 1);
             self::visit(
                 $item,
                 $depth + 1,
                 self::childReferences($value, $key, $references),
                 $nodes,
+                $validateLeaf,
             );
         }
     }

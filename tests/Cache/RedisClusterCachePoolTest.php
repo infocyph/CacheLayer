@@ -6,6 +6,8 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Tests\Cache\Support\RedisClusterDouble;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 
 $redisClusterFixture = new class(new RedisClusterDouble(), Cache::nullStore()) {
     public function __construct(public RedisClusterDouble $cluster, public Cache $cache) {}
@@ -33,11 +35,51 @@ test('redis cluster adapter bulk-fetches cross-slot values', function () use ($r
         ->and($redisClusterFixture->cluster->mgetCalls)->toBeGreaterThan($before);
 });
 
+test('redis cluster preserves physical keys and tag ordering within a bucket', function () use ($redisClusterFixture): void {
+    $cache = $redisClusterFixture->cache;
+    expect($cache->set('slot.7', 'plain'))->toBeTrue()
+        ->and($cache->setMultiple(['slot.12' => 'expiring', 'other' => 'peer'], 60))->toBeTrue()
+        ->and($cache->getMultiple(['slot.12', 'other', 'slot.7']))
+        ->toBe(['slot.12' => 'expiring', 'other' => 'peer', 'slot.7' => 'plain'])
+        ->and($redisClusterFixture->cluster->keys())
+        ->toContain('cluster-tests:{cluster-tests-18}:d:slot.7', 'cluster-tests:{cluster-tests-18}:d:slot.12')
+        ->and($cache->setTagged('tagged.first', 'first', ['slot.7']))->toBeTrue()
+        ->and($cache->setTagged('tagged.second', 'second', ['slot.12']))->toBeTrue()
+        ->and($cache->setTagged('tagged.both', 'both', ['slot.12', 'slot.7']))->toBeTrue()
+        ->and($cache->invalidateTags(['slot.12']))->toBeTrue()
+        ->and($cache->getMultiple(['tagged.first', 'tagged.second', 'tagged.both']))
+        ->toBe(['tagged.first' => 'first', 'tagged.second' => null, 'tagged.both' => null])
+        ->and($cache->deleteMultiple(['slot.12', 'slot.7']))->toBeTrue()
+        ->and($cache->getMultiple(['slot.12', 'other', 'slot.7']))
+        ->toBe(['slot.12' => null, 'other' => 'peer', 'slot.7' => null]);
+});
+
 test('redis cluster adapter honors ttl', function () use ($redisClusterFixture): void {
     $redisClusterFixture->cache->set('ttl', 'v', 1);
     usleep(2_000_000);
 
     expect($redisClusterFixture->cache->get('ttl'))->toBeNull();
+});
+
+test('redis cluster distinguishes a failed batch reply from absent records', function (): void {
+    $cluster = new RedisClusterDouble();
+    $open = Cache::redisCluster('cluster-tests', client: $cluster);
+    $strict = Cache::redisCluster('cluster-tests', client: $cluster, options: new CacheOptions(failOpen: false));
+    $atomic = $strict->atomic() ?? throw new \RuntimeException('Expected atomic capability.');
+    expect($strict->set('record', 'cached'))->toBeTrue()
+        ->and($cluster->mget(['absent-physical-key']))->toBe([false]);
+
+    $cluster->failBatchRead = true;
+    expect($cluster->mget(['absent-physical-key']))->toBeFalse()
+        ->and(fn(): mixed => $strict->get('record'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['record']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $strict->setTagged('tagged', 'value', ['group']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('record', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and($open->get('record', 'fallback'))->toBe('fallback');
+
+    $cluster->failBatchRead = false;
+    expect($strict->getMultiple(['missing', 'record']))->toBe(['missing' => null, 'record' => 'cached'])
+        ->and($strict->get('tagged'))->toBeNull();
 });
 
 test('redis cluster adapter rejects a partial expiring transaction write', function () use ($redisClusterFixture): void {

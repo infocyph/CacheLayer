@@ -83,7 +83,7 @@ final readonly class CachePayloadCodec
             $decoded = $this->unserializeNative($serialized);
             if (is_array($decoded)) {
                 if (array_key_exists('value', $decoded)) {
-                    BoundedValueTraversal::assertSafe($decoded['value']);
+                    $this->validateValueGraph($decoded['value'], ($decoded['encoding'] ?? null) === 'native');
                 }
                 if (array_key_exists('tags', $decoded)) {
                     BoundedValueTraversal::assertSafe($decoded['tags']);
@@ -127,7 +127,8 @@ final readonly class CachePayloadCodec
         $threshold = $this->options->compressionThreshold;
         if ($threshold !== null && strlen($serialized) >= $threshold && function_exists('gzencode')) {
             $compressed = gzencode($serialized, $this->options->compressionLevel);
-            if (is_string($compressed) && strlen($compressed) < strlen($serialized)) {
+            if (is_string($compressed)
+                && strlen(self::COMPRESSED_PREFIX) + 4 * intdiv(strlen($compressed) + 2, 3) < strlen($payload)) {
                 $payload = self::COMPRESSED_PREFIX . base64_encode($compressed);
             }
         }
@@ -138,12 +139,6 @@ final readonly class CachePayloadCodec
         }
 
         return $encoded;
-    }
-
-    /** @phpstan-assert-if-true =string $value */
-    private static function isGeneration(mixed $value): bool
-    {
-        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value);
     }
 
     /**
@@ -159,12 +154,6 @@ final readonly class CachePayloadCodec
         }
         if (is_object($value) && !$this->options->allowObjects) {
             throw new InvalidArgumentException('Object cache values are disabled by security policy.');
-        }
-        if (!is_array($value)) {
-            return;
-        }
-        foreach ($value as $item) {
-            $this->assertNativeValueSupported($item);
         }
     }
 
@@ -194,24 +183,6 @@ final readonly class CachePayloadCodec
         return self::BOUND_SIGNED_PREFIX . $signature . ':' . $payload;
     }
 
-    private function containsUnsupportedDecodedValue(mixed $value): bool
-    {
-        if ($value instanceof Closure || is_resource($value)) {
-            return true;
-        }
-        if (is_object($value)) {
-            return !$this->options->allowObjects;
-        }
-        if (!is_array($value)) {
-            return false;
-        }
-
-        return array_any(
-            $value,
-            fn(mixed $item): bool => $this->containsUnsupportedDecodedValue($item),
-        );
-    }
-
     /**
      * @param array<mixed> $record
      * @return array{valid:bool, value:mixed}
@@ -231,7 +202,7 @@ final readonly class CachePayloadCodec
                 return ['valid' => false, 'value' => null];
             }
         }
-        if ($encoding !== 'native' || $this->containsUnsupportedDecodedValue($value)) {
+        if ($encoding !== 'native') {
             return ['valid' => false, 'value' => null];
         }
 
@@ -252,8 +223,7 @@ final readonly class CachePayloadCodec
             return ['closure', ClosureSerializer::serialize($value)];
         }
 
-        BoundedValueTraversal::assertSafe($value);
-        $this->assertNativeValueSupported($value);
+        $this->validateValueGraph($value, true);
 
         return ['native', $value];
     }
@@ -308,7 +278,7 @@ final readonly class CachePayloadCodec
             return null;
         }
         $namespaceGeneration = $decoded['namespace'] ?? null;
-        if ($namespaceGeneration !== null && !self::isGeneration($namespaceGeneration)) {
+        if ($namespaceGeneration !== null && !CacheInput::isGeneration($namespaceGeneration)) {
             return null;
         }
 
@@ -318,7 +288,7 @@ final readonly class CachePayloadCodec
         }
 
         foreach ($tags as $generation) {
-            if (!self::isGeneration($generation)) {
+            if (!CacheInput::isGeneration($generation)) {
                 return null;
             }
         }
@@ -354,6 +324,16 @@ final readonly class CachePayloadCodec
         return str_starts_with($blob, self::BOUND_SIGNED_PREFIX) ? null : $blob;
     }
 
+    /** @throws InvalidArgumentException */
+    private function validateValueGraph(mixed $value, bool $native): void
+    {
+        if (is_array($value)) {
+            BoundedValueTraversal::assertSafe($value, $native ? $this->assertNativeValueSupported(...) : null);
+        } elseif ($native) {
+            $this->assertNativeValueSupported($value);
+        }
+    }
+
     private function verifyAndExtractSignature(
         string $blob,
         ?string $storageIdentity,
@@ -383,12 +363,17 @@ final readonly class CachePayloadCodec
             return null;
         }
 
-        $expected = hash_hmac(
-            'sha256',
-            $this->signatureInput($payload, $storageIdentity, $key),
-            $integrityKey,
-        );
+        $message = $this->signatureInput($payload, $storageIdentity, $key);
+        $signature = strtolower($signature);
+        if (hash_equals(hash_hmac('sha256', $message, $integrityKey), $signature)) {
+            return $payload;
+        }
+        foreach ($this->options->previousIntegrityKeys as $previousKey) {
+            if (hash_equals(hash_hmac('sha256', $message, $previousKey), $signature)) {
+                return $payload;
+            }
+        }
 
-        return hash_equals($expected, strtolower($signature)) ? $payload : null;
+        return null;
     }
 }

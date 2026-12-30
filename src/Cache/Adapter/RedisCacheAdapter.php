@@ -28,41 +28,27 @@ use RuntimeException;
  */
 class RedisCacheAdapter extends AbstractCacheAdapter implements AtomicCachePoolInterface
 {
-    private const string COMPARE_AND_SET_SCRIPT = <<<'LUA'
-local current = redis.call('GET', KEYS[1])
-if not current or current ~= ARGV[1] then
-    return 0
+    use RedisAtomicOperations;
+
+    private const string INIT_MISSING_TAGS_SCRIPT = <<<'LUA'
+local generations = {}
+for index, key in ipairs(KEYS) do
+    local current = redis.call('GET', key)
+    if current and (#current ~= 32 or not string.match(current, '^[a-fA-F0-9]+$')) then
+        return redis.error_reply('ERR Invalid cache tag generation.')
+    end
+    generations[index] = current
 end
-local ttl = tonumber(ARGV[3])
-if ttl and ttl > 0 then
-    redis.call('SET', KEYS[1], ARGV[2], 'EX', ttl)
-else
-    redis.call('SET', KEYS[1], ARGV[2])
+for index, key in ipairs(KEYS) do
+    if not generations[index] then
+        generations[index] = ARGV[index]
+        redis.call('SET', key, ARGV[index])
+    end
 end
-return 1
+return generations
 LUA;
 
-    private const string GET_AND_DELETE_SCRIPT = <<<'LUA'
-local value = redis.call('GET', KEYS[1])
-if not value then
-    return 0
-end
-redis.call('DEL', KEYS[1])
-return value
-LUA;
-
-    private const string REPLACE_STALE_SCRIPT = <<<'LUA'
-local current = redis.call('GET', KEYS[1])
-if current and current ~= ARGV[1] then
-    return 0
-end
-if tonumber(ARGV[3]) > 0 then
-    redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
-else
-    redis.call('SET', KEYS[1], ARGV[2])
-end
-return 1
-LUA;
+    private const int TAG_INIT_BATCH_SIZE = 128;
 
     private readonly string $ns;
 
@@ -92,119 +78,6 @@ LUA;
         $this->redis = $client ?? $this->connect($dsn);
     }
 
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws InvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function atomicCompareAndSet(
-        string $key,
-        mixed $expected,
-        CacheItemInterface $replacement,
-    ): bool {
-        if (!$this->supportsItem($replacement)) {
-            throw new CacheInvalidArgumentException('The cache item belongs to another pool.');
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($replacement);
-        $ttl = $expiration['ttl'];
-        if ($ttl !== null && $ttl <= 0) {
-            return false;
-        }
-
-        $mapped = $this->map($key);
-        $existing = $this->atomicRead($mapped);
-        if (!is_string($existing)) {
-            return false;
-        }
-        $record = $this->decodeRecordFromBlob($existing, $key);
-        if (!$record instanceof CacheRecord || $record->tags !== [] || $record->value !== $expected) {
-            return false;
-        }
-
-        $blob = $this->encodeItem($replacement, $expiration['expiresAt']);
-        $result = $this->redis->eval(
-            self::COMPARE_AND_SET_SCRIPT,
-            [$mapped, $existing, $blob, (string) ($ttl ?? 0)],
-            1,
-        );
-
-        return $this->atomicScriptResult($result);
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function atomicGetAndDelete(string $key): CacheItemInterface
-    {
-        $this->discardDeferredKey($key);
-
-        $raw = $this->redis->eval(self::GET_AND_DELETE_SCRIPT, [$this->map($key)], 1);
-        if ($raw === 0) {
-            return $this->genericMiss($key);
-        }
-        if (!is_string($raw)) {
-            throw new RuntimeException('Redis atomic consume returned an invalid result.');
-        }
-
-        $record = $this->decodeRecordFromBlob($raw, $key);
-        if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record)) {
-            return $this->genericMiss($key);
-        }
-
-        return $this->genericItemFromRecord($key, $record);
-    }
-
-    /**
-     * @throws CacheInvalidArgumentException
-     * @throws InvalidArgumentException
-     * @throws RuntimeException
-     */
-    #[\Override]
-    public function atomicSetIfAbsent(CacheItemInterface $item): bool
-    {
-        if (!$this->supportsItem($item)) {
-            throw new CacheInvalidArgumentException('The cache item belongs to another pool.');
-        }
-
-        $expiration = CachePayloadCodec::expirationFromItem($item);
-        $ttl = $expiration['ttl'];
-        if ($ttl !== null && $ttl <= 0) {
-            return false;
-        }
-
-        $key = $this->map($item->getKey());
-        $blob = $this->encodeItem($item, $expiration['expiresAt']);
-        $options = ['nx'];
-        if ($ttl !== null) {
-            $options['ex'] = max(1, $ttl);
-        }
-        if ($this->atomicSetNx($key, $blob, $options)) {
-            return true;
-        }
-
-        $existing = $this->atomicRead($key);
-        if (!is_string($existing)) {
-            return $this->atomicSetNx($key, $blob, $options);
-        }
-
-        $record = $this->decodeRecordFromBlob($existing, $item->getKey());
-        if ($record instanceof CacheRecord && $this->recordTagsAreCurrent($record)) {
-            return false;
-        }
-
-        $result = $this->redis->eval(
-            self::REPLACE_STALE_SCRIPT,
-            [$key, $existing, $blob, (string) ($ttl ?? 0)],
-            1,
-        );
-
-        return $this->atomicScriptResult($result);
-    }
-
     #[\Override]
     public function clear(): bool
     {
@@ -217,7 +90,7 @@ LUA;
                 }
             } while ($cursor !== 0 && $cursor !== null);
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -253,16 +126,25 @@ LUA;
         return $this->redis;
     }
 
+    /**
+     * @throws CacheInvalidArgumentException
+     * @throws RuntimeException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
-        $raw = $this->redis->get($this->map($key));
-        if (is_string($raw)) {
+        $mapped = $this->map($key);
+        $raw = $this->strictBackendErrors
+            ? RedisValueGuard::read($this->redis, $mapped)
+            : AdapterValueNormalizer::nullableString($this->redis->get($mapped));
+        if ($raw !== null) {
             $record = $this->decodeRecordFromBlob($raw, $key);
             if ($record !== null) {
-                return $this->genericItemFromRecord($key, $record);
+                return $record->namespaceGeneration === null
+                    ? $this->genericItemFromRecord($key, $record)
+                    : $this->genericMiss($key);
             }
-            RedisValueGuard::deleteIfUnchanged($this->redis, $this->map($key), $raw);
+            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $raw, $this->options()->redisScriptCache);
         }
 
         return $this->genericMiss($key);
@@ -297,12 +179,6 @@ LUA;
         return $generations + $this->initializeTagGenerations($missing);
     }
 
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
     /**
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
@@ -318,7 +194,15 @@ LUA;
         }
 
         $prefixed = array_map($this->map(...), $keys);
-        $rawVals = AdapterValueNormalizer::requireBatch($this->redis->mget($prefixed), count($keys));
+        $rawVals = AdapterValueNormalizer::requireBatch(match (true) {
+            !$this->strictBackendErrors => $this->redis->mget($prefixed),
+            RedisValueGuard::usesImmediateRawCommands($this->redis) => $this->evaluateScript(
+                RedisValueGuard::READ_STRING_BATCH_SCRIPT,
+                $prefixed,
+                count($prefixed),
+            ),
+            default => array_map(fn(string $key): ?string => RedisValueGuard::read($this->redis, $key), $prefixed),
+        }, count($keys));
 
         $items = [];
         $stale = [];
@@ -332,7 +216,9 @@ LUA;
 
             $record = $this->decodeRecordFromBlob($v, $k);
             if ($record !== null) {
-                $items[$k] = $this->genericItemFromRecord($k, $record);
+                $items[$k] = $record->namespaceGeneration === null
+                    ? $this->genericItemFromRecord($k, $record)
+                    : $this->genericMiss($k);
 
                 continue;
             }
@@ -341,7 +227,7 @@ LUA;
         }
 
         foreach ($stale as [$mapped, $observed]) {
-            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $observed);
+            RedisValueGuard::deleteIfUnchanged($this->redis, $mapped, $observed, $this->options()->redisScriptCache);
         }
 
         return $items;
@@ -359,7 +245,7 @@ LUA;
             $generations[$this->mapTag($tag)] = self::newGeneration();
         }
 
-        return $this->redis->mset($generations);
+        return $this->redis->mset($generations) === true;
     }
 
     /**
@@ -384,9 +270,9 @@ LUA;
 
         $blob = $this->encodeItem($item, $expires['expiresAt']);
 
-        return $ttl === null
-            ? $this->redis->set($this->map($item->getKey()), $blob)
-            : $this->redis->setex($this->map($item->getKey()), max(1, $ttl), $blob);
+        $key = $this->map($item->getKey());
+
+        return ($ttl === null ? $this->redis->set($key, $blob) : $this->redis->setex($key, max(1, $ttl), $blob)) === true;
     }
 
     /**
@@ -427,52 +313,45 @@ LUA;
         }
 
         return ($plain === [] || $this->redis->mset($plain) === true)
-            && ($expiring === [] || $this->saveExpiring($expiring));
+            && ($expiring === [] || RedisConnection::writeExpiring($this->redis, $expiring, $this->options()->redisPipelineChunkSize));
+    }
+
+    /**
+     * @internal
+     * @throws CacheInvalidArgumentException
+     */
+    public function setTierRecoveryAvailable(bool $available): bool
+    {
+        $this->assertFencedOptions();
+        $key = $this->ns . ':m:tier-recovery';
+
+        return $available
+            ? $this->redis->set($key, self::newGeneration()) === true
+            : self::deleteSucceeded($this->redis->del($key));
+    }
+
+    /**
+     * @internal
+     * @throws CacheInvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function tierRecoveryGeneration(): ?string
+    {
+        $this->assertFencedOptions();
+
+        return self::normalizeGeneration(RedisValueGuard::read($this->redis, $this->ns . ':m:tier-recovery'));
+    }
+
+    /** @throws RuntimeException */
+    #[\Override]
+    protected function decodeRecordFromBlob(string $blob, ?string $key = null): ?CacheRecord
+    {
+        return $this->decodeStateRecord($blob, $key);
     }
 
     private static function deleteSucceeded(mixed $result): bool
     {
         return is_int($result) && $result >= 0;
-    }
-
-    /** @throws RuntimeException */
-    private function atomicRead(string $key): mixed
-    {
-        $this->redis->clearLastError();
-        $value = $this->redis->get($key);
-        if ($value === false && $this->redis->getLastError() !== null) {
-            throw new RuntimeException('Redis atomic read failed.');
-        }
-
-        return $value;
-    }
-
-    /** @throws RuntimeException */
-    private function atomicScriptResult(mixed $result): bool
-    {
-        if ($result !== 0 && $result !== 1) {
-            throw new RuntimeException('Redis atomic script failed or has an unknown outcome.');
-        }
-
-        return $result === 1;
-    }
-
-    /**
-     * @param array<array-key, mixed> $options
-     * @throws RuntimeException
-     */
-    private function atomicSetNx(string $key, string $blob, array $options): bool
-    {
-        $this->redis->clearLastError();
-        $stored = $this->redis->set($key, $blob, $options);
-        if ($stored === true) {
-            return true;
-        }
-        if ($this->redis->getLastError() !== null) {
-            throw new RuntimeException('Redis conditional set failed or has an unknown outcome.');
-        }
-
-        return false;
     }
 
     /**
@@ -488,6 +367,46 @@ LUA;
     }
 
     /**
+     * @param list<string> $arguments
+     * @throws RuntimeException
+     */
+    private function evaluateScript(string $script, array $arguments, int $numKeys): mixed
+    {
+        return RedisValueGuard::evaluateScript($this->redis, $script, $arguments, $numKeys, $this->options()->redisScriptCache);
+    }
+
+    /**
+     * @param list<int|string> $tags
+     * @return array<int|string, string>
+     * @throws RuntimeException
+     */
+    private function initializeMissingTagBatches(array $tags): array
+    {
+        $generations = [];
+        foreach (array_chunk($tags, self::TAG_INIT_BATCH_SIZE) as $chunk) {
+            $keys = [];
+            $candidates = [];
+            foreach ($chunk as $tag) {
+                $keys[] = $this->mapTag((string) $tag);
+                $candidates[] = self::newGeneration();
+            }
+            $current = AdapterValueNormalizer::requireBatch(
+                $this->evaluateScript(self::INIT_MISSING_TAGS_SCRIPT, [...$keys, ...$candidates], count($keys)),
+                count($keys),
+            );
+            foreach ($chunk as $index => $tag) {
+                $generation = self::normalizeGeneration($current[$index]);
+                if ($generation === null) {
+                    throw new RuntimeException('Unable to initialize Redis tag generation.');
+                }
+                $generations[$tag] = $generation;
+            }
+        }
+
+        return $generations;
+    }
+
+    /**
      * @throws RuntimeException
      */
     private function initializeTagGeneration(string $tag, mixed $observed): string
@@ -495,7 +414,7 @@ LUA;
         $candidate = self::newGeneration();
         $key = $this->mapTag($tag);
         $current = is_string($observed)
-            ? RedisValueGuard::replaceIfUnchanged($this->redis, $key, $observed, $candidate)
+            ? RedisValueGuard::replaceIfUnchanged($this->redis, $key, $observed, $candidate, $this->options()->redisScriptCache)
             : false;
         if ($current === false) {
             $stored = $this->redis->set($key, $candidate, ['nx']);
@@ -517,6 +436,10 @@ LUA;
      */
     private function initializeTagGenerations(array $missing): array
     {
+        if (count($missing) > 1 && $this->options()->redisScriptCache && !array_any($missing, static fn(mixed $value): bool => is_string($value))) {
+            return $this->initializeMissingTagBatches(array_keys($missing));
+        }
+
         $generations = [];
         foreach ($missing as $tag => $value) {
             $generations[$tag] = $this->initializeTagGeneration((string) $tag, $value);
@@ -533,40 +456,5 @@ LUA;
     private function mapTag(string $tag): string
     {
         return $this->ns . ':m:tag:' . $tag;
-    }
-
-    /**
-     * @throws RuntimeException
-     */
-    private function recordTagsAreCurrent(CacheRecord $record): bool
-    {
-        if ($record->tags === []) {
-            return true;
-        }
-
-        $current = $this->getTagGenerations(array_map(static fn(int|string $tag): string => (string) $tag, array_keys($record->tags)));
-        foreach ($record->tags as $tag => $generation) {
-            $tag = (string) $tag;
-            if (($current[$tag] ?? null) !== $generation) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /** @param list<array{0:string, 1:int, 2:string}> $records */
-    private function saveExpiring(array $records): bool
-    {
-        $pipeline = AdapterValueNormalizer::redisPipeline($this->redis->multi(\Redis::PIPELINE));
-        if ($pipeline === null) {
-            return false;
-        }
-        foreach ($records as [$key, $ttl, $blob]) {
-            $pipeline->setex($key, $ttl, $blob);
-        }
-        $results = $pipeline->exec();
-
-        return AdapterValueNormalizer::completeWriteBatch($results, count($records));
     }
 }

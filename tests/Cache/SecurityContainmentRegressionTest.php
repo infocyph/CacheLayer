@@ -13,6 +13,7 @@ use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Lock\FileLockProvider;
 use Infocyph\CacheLayer\Cache\Tiering\TieredPoolFactory;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
 use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
@@ -34,16 +35,17 @@ use Throwable;
 
 test('adapter policy is immutable from the first facade binding', function () {
     $adapter = new ArrayCacheAdapter('shared-policy');
-    new Cache($adapter, options: new CacheOptions(allowObjects: false, integrityKey: 'first-secret'));
+    $key = random_bytes(32);
+    new Cache($adapter, options: new CacheOptions(allowObjects: false, integrityKey: $key));
 
     expect(fn() => new Cache(
         $adapter,
-        options: new CacheOptions(allowObjects: true, integrityKey: 'second-secret'),
+        options: new CacheOptions(allowObjects: true, integrityKey: random_bytes(32)),
     ))->toThrow(LogicException::class);
 
     expect(fn() => new Cache(
         $adapter,
-        options: new CacheOptions(allowObjects: false, integrityKey: 'first-secret'),
+        options: new CacheOptions(allowObjects: false, integrityKey: $key),
     ))->not->toThrow(LogicException::class);
 });
 
@@ -94,6 +96,62 @@ test('filesystem adapters reject a symlinked namespace root', function () {
     }
 });
 
+test('file cache reads reject linked data, linked tags, and unsigned state in strict mode', function (): void {
+    foreach (['file' => '.cache', 'phpFiles' => '.php'] as $factory => $suffix) {
+        $base = sys_get_temp_dir() . '/cachelayer-leaf-' . bin2hex(random_bytes(4));
+        $strict = Cache::$factory('leaf', $base, new CacheOptions(failOpen: false));
+        $open = Cache::$factory('leaf', $base, new CacheOptions(failOpen: true));
+        $root = $base . '/cache_leaf';
+
+        try {
+            expect($strict->setTagged('entry', 'cached', ['group']))->toBeTrue();
+            foreach ([
+                $root . '/data/' . hash('xxh128', 'entry') . $suffix,
+                $root . '/meta/' . hash('xxh128', 'group') . '.generation',
+            ] as $leaf) {
+                $saved = $leaf . '.regular';
+                expect(rename($leaf, $saved))->toBeTrue();
+
+                try {
+                    expect(symlink($saved, $leaf))->toBeTrue()
+                        ->and(fn(): mixed => $strict->get('entry'))->toThrow(CacheBackendException::class)
+                        ->and($open->get('entry', 'fallback'))->toBe('fallback');
+                } finally {
+                    if (is_link($leaf)) {
+                        unlink($leaf);
+                    }
+                    rename($saved, $leaf);
+                }
+            }
+            expect($strict->get('entry'))->toBe('cached');
+
+            $signed = Cache::$factory('leaf', $base, new CacheOptions(integrityKey: random_bytes(32), failOpen: false));
+            $atomic = $signed->atomic() ?? throw new RuntimeException('Expected filesystem atomic capability.');
+            expect($signed->get('absent', 'missing'))->toBe('missing')
+                ->and(fn(): mixed => $signed->get('entry'))->toThrow(CacheBackendException::class)
+                ->and(fn(): iterable => $signed->getMultiple(['absent', 'entry']))->toThrow(CacheBackendException::class)
+                ->and(fn(): bool => $atomic->setIfAbsent('entry', 'replacement'))->toThrow(CacheBackendException::class)
+                ->and(fn(): bool => $atomic->compareAndSet('entry', 'cached', 'replacement'))->toThrow(CacheBackendException::class)
+                ->and(fn(): mixed => $atomic->getAndDelete('entry'))->toThrow(CacheBackendException::class)
+                ->and($open->get('entry'))->toBe('cached')
+                ->and($signed->set('entry', null))->toBeTrue()
+                ->and($atomic->getAndDelete('entry', 'missing'))->toBeNull();
+        } finally {
+            $files = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST,
+            );
+            foreach ($files as $file) {
+                if (!$file instanceof \SplFileInfo) {
+                    throw new \UnexpectedValueException('Unexpected filesystem iterator entry.');
+                }
+                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+            rmdir($base);
+        }
+    }
+});
+
 test('Redis DSN errors never echo credentials', function () {
     $secret = 'audit-password';
     $dsn = 'redis://user:' . $secret . '@localhost/not-a-database';
@@ -122,6 +180,7 @@ test('Redis DSN errors never echo credentials', function () {
 test('secret-bearing public parameters are marked sensitive', function () {
     $parameters = [
         [CacheOptions::class, '__construct', 'integrityKey'],
+        [CacheOptions::class, '__construct', 'previousIntegrityKeys'],
         [Cache::class, 'redis', 'dsn'],
         [Cache::class, 'valkey', 'dsn'],
         [Cache::class, 'mongodb', 'uri'],
@@ -161,7 +220,7 @@ use Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 
 $codec = new CachePayloadCodec(new CacheOptions(
-    integrityKey: 'bounded-secret',
+    integrityKey: random_bytes(32),
     maxPayloadBytes: 4096,
     allowClosures: false,
     allowObjects: false,
@@ -303,7 +362,7 @@ test('file atomic consumption reports deletion failure instead of returning the 
 });
 
 test('composite adapters preflight policy conflicts without partial binding', function () {
-    $strict = new CacheOptions(allowObjects: false, allowClosures: false, integrityKey: 'strict');
+    $strict = new CacheOptions(allowObjects: false, allowClosures: false, integrityKey: random_bytes(32));
     $permissive = new CacheOptions(allowObjects: true, allowClosures: true);
 
     $tierFirst = new ArrayCacheAdapter('tier-first');

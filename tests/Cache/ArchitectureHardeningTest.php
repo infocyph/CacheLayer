@@ -209,6 +209,11 @@ test('bulk validation completes before any storage mutation', function () {
     expect(fn() => $cache->deleteMultiple(['valid', 'bad:key']))
         ->toThrow(CacheInvalidArgumentException::class)
         ->and($adapter->deleteBatches)->toBe(0);
+
+    $adapter->resetOperationCounts();
+    expect(fn() => $cache->getMultiple(['valid', 'bad:key']))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and($adapter->readBatches)->toBe(0);
 });
 
 test('bulk tagged reads fetch tag generations once and reject whole stale records', function () {
@@ -263,7 +268,7 @@ test('missing tag metadata cannot resurrect a tagged record', function () {
     $cache = new Cache($adapter);
     $cache->setTagged('record', 'stale', ['products']);
 
-    $metadata = new \ReflectionProperty($adapter, 'metadata');
+    $metadata = new \ReflectionProperty(AbstractCacheAdapter::class, 'localMetadata');
     $metadata->setValue($adapter, []);
 
     expect($cache->get('record'))->toBeNull();
@@ -296,7 +301,7 @@ test('runtime failures are fail-open by default and optionally propagate', funct
 test('authentication state capabilities expose effective cache policy', function () {
     $safe = Cache::memory(
         'authentication-state',
-        new CacheOptions(integrityKey: 'state-integrity-key', failOpen: false),
+        new CacheOptions(integrityKey: random_bytes(32), failOpen: false),
     );
 
     expect($safe->isFailOpen())->toBeFalse()

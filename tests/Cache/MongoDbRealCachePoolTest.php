@@ -7,7 +7,10 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 use Composer\InstalledVersions;
 use Infocyph\CacheLayer\Cache\Adapter\MongoDbCacheAdapter;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use MongoDB\Client;
+use MongoDB\Driver\WriteConcern;
 use RuntimeException;
 
 $mongoDsn = getenv('IC_MONGODB_DSN');
@@ -47,6 +50,34 @@ afterEach(function () use ($mongoRealFixture): void {
         $mongoRealFixture->mongoCollection->drop();
     }
 });
+
+test('real MongoDB configuration rejects unacknowledged cache writes', function () use ($mongoRealFixture): void {
+    $collection = $mongoRealFixture->mongoCollection ?? throw new RuntimeException('Expected MongoDB collection.');
+    $withoutAcknowledgment = $collection->withOptions(['writeConcern' => new WriteConcern(0)]);
+
+    expect(fn(): Cache => Cache::mongodb('mongo-real', collection: $withoutAcknowledgment))
+        ->toThrow(CacheInvalidArgumentException::class, 'MongoDB cache collections require acknowledged writes.')
+        ->and($mongoRealFixture->mongoCache->set('acknowledged', 'value'))->toBeTrue();
+});
+
+test('real MongoDB signed operations preserve rejected native records', function () use ($mongoRealFixture): void {
+    $collection = $mongoRealFixture->mongoCollection ?? throw new RuntimeException('Expected MongoDB collection.');
+    $strict = new Cache(new MongoDbCacheAdapter($collection, 'mongo-real'), options: new CacheOptions(
+        failOpen: false,
+        integrityKey: random_bytes(32),
+    ));
+
+    \Infocyph\CacheLayer\Tests\Support\CacheFixture::assertRejectedNativeState($mongoRealFixture->mongoCache, $strict);
+    $atomic = $strict->atomic() ?? throw new RuntimeException('Expected the MongoDB atomic capability.');
+    expect($strict->setTagged('tagged', 'value', ['group']))->toBeTrue()
+        ->and($atomic->setIfAbsent('tagged', 'replacement'))->toBeFalse()
+        ->and($atomic->compareAndSet('tagged', 'value', 'replacement'))->toBeFalse()
+        ->and($atomic->getAndDelete('tagged', 'missing'))->toBe('value')
+        ->and($strict->setTagged('stale', 'value', ['group']))->toBeTrue()
+        ->and($strict->invalidateTag('group'))->toBeTrue()
+        ->and($atomic->getAndDelete('stale', 'missing'))->toBe('missing')
+        ->and($atomic->setIfAbsent('stale', 'replacement'))->toBeTrue();
+})->skip($mongoDeprecation, $mongoDeprecationReason);
 
 test('real MongoDB stores, expires, tags, and clears cache records', function () use ($mongoRealFixture): void {
     expect($mongoRealFixture->mongoCache->set('value', ['ok' => true], 30))->toBeTrue()

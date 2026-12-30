@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Lock;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Throwable;
 
 final class PdoLockProvider implements LockProviderInterface
 {
     use GeneratesLockTokens;
+    use PollingLockProviderHelpers;
 
     private const string PGSQL_KEYS = 'WITH lock_keys AS (SELECT CAST(:k1 AS integer) AS first_key, CAST(:k2 AS integer) AS second_key) ';
 
@@ -33,9 +35,8 @@ final class PdoLockProvider implements LockProviderInterface
         int $retrySleepMicros = 50_000,
         private ?LockProviderInterface $fallback = new FileLockProvider(),
     ) {
-        $this->retrySleepMicros = max(1_000, $retrySleepMicros);
-        $driver = $this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
-        $this->driver = is_string($driver) ? strtolower($driver) : '';
+        $this->retrySleepMicros = self::normalizeRetrySleepMicros($retrySleepMicros);
+        $this->driver = strtolower(AdapterValueNormalizer::pdoDriver($this->pdo));
 
         if ($this->fallback === null && !self::supportsNativeDriver($this->driver)) {
             throw new UnsupportedPdoLockDriver(sprintf(
@@ -71,13 +72,10 @@ final class PdoLockProvider implements LockProviderInterface
             throw new \InvalidArgumentException('Lock lease duration must be finite and positive.');
         }
 
-        if (!is_finite($waitSeconds)) {
-            throw new \InvalidArgumentException('Lock wait duration must be finite.');
-        }
+        $deadline = self::retryDeadline($waitSeconds);
 
         return match ($this->driver) {
-            'mysql', 'mariadb' => $this->acquireMysql($key, $waitSeconds, $leaseSeconds),
-            'pgsql' => $this->acquirePgsql($key, $waitSeconds, $leaseSeconds),
+            'mysql', 'mariadb', 'pgsql' => $this->acquireNative($key, $deadline, $leaseSeconds),
             default => $this->fallback?->acquire($key, $waitSeconds, $leaseSeconds),
         };
     }
@@ -159,9 +157,8 @@ final class PdoLockProvider implements LockProviderInterface
         return $unsigned > 0x7FFFFFFF ? $unsigned - 0x100000000 : $unsigned;
     }
 
-    private function acquireMysql(string $key, float $waitSeconds, float $leaseSeconds): ?LockHandle
+    private function acquireNative(string $key, float $deadline, float $leaseSeconds): ?LockHandle
     {
-        $deadline = microtime(true) + max(0.0, $waitSeconds);
         $lockKey = self::digestLockKey($this->prefix . $key);
         if (isset($this->activeTokens[$lockKey])) {
             return null;
@@ -171,48 +168,21 @@ final class PdoLockProvider implements LockProviderInterface
             return null;
         }
 
-        do {
-            try {
-                $stmt = $this->pdo->prepare('SELECT CASE WHEN IS_USED_LOCK(:owned) = CONNECTION_ID() THEN 0 ELSE GET_LOCK(:k, 0) END');
-                $stmt->execute([':owned' => $lockKey, ':k' => $lockKey]);
-                $result = $stmt->fetchColumn();
-                if ((string) $result === '1') {
-                    $this->activeTokens[$lockKey] = $token;
-
-                    return new LockHandle($lockKey, $token, leaseSeconds: $leaseSeconds);
-                }
-            } catch (Throwable) {
-                return null;
-            }
-
-            if (microtime(true) >= $deadline) {
-                return null;
-            }
-
-            usleep($this->retrySleepMicros);
-        } while (true);
-    }
-
-    private function acquirePgsql(string $key, float $waitSeconds, float $leaseSeconds): ?LockHandle
-    {
-        $deadline = microtime(true) + max(0.0, $waitSeconds);
-        $lockKey = self::digestLockKey($this->prefix . $key);
-        if (isset($this->activeTokens[$lockKey])) {
-            return null;
-        }
-        $advisoryKeys = self::advisoryKeys($lockKey);
-        $token = self::generateToken();
-        if ($token === null) {
-            return null;
+        $advisoryKeys = $this->driver === 'pgsql' ? self::advisoryKeys($lockKey) : null;
+        if ($advisoryKeys === null) {
+            $sql = 'SELECT CASE WHEN IS_USED_LOCK(:owned) = CONNECTION_ID() THEN 0 ELSE GET_LOCK(:k, 0) END';
+            $parameters = [':owned' => $lockKey, ':k' => $lockKey];
+        } else {
+            $sql = self::PGSQL_KEYS . 'SELECT CASE WHEN ' . self::PGSQL_OWNED
+                . ' THEN FALSE ELSE pg_try_advisory_lock(first_key, second_key) END FROM lock_keys';
+            $parameters = [':k1' => $advisoryKeys[0], ':k2' => $advisoryKeys[1]];
         }
 
         do {
             try {
-                $stmt = $this->pdo->prepare(self::PGSQL_KEYS . 'SELECT CASE WHEN ' . self::PGSQL_OWNED
-                    . ' THEN FALSE ELSE pg_try_advisory_lock(first_key, second_key) END FROM lock_keys');
-                $stmt->execute([':k1' => $advisoryKeys[0], ':k2' => $advisoryKeys[1]]);
-                $result = $stmt->fetchColumn();
-                if (self::isDatabaseTrue($result)) {
+                $statement = $this->pdo->prepare($sql);
+                $statement->execute($parameters);
+                if (self::isDatabaseTrue($statement->fetchColumn())) {
                     $this->activeTokens[$lockKey] = $token;
 
                     return new LockHandle($lockKey, $token, $advisoryKeys, $leaseSeconds);
@@ -220,13 +190,9 @@ final class PdoLockProvider implements LockProviderInterface
             } catch (Throwable) {
                 return null;
             }
+        } while ($this->waitForRetry($deadline));
 
-            if (microtime(true) >= $deadline) {
-                return null;
-            }
-
-            usleep($this->retrySleepMicros);
-        } while (true);
+        return null;
     }
 
     private function owns(LockHandle $handle): bool

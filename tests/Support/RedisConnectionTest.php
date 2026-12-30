@@ -11,6 +11,11 @@ test('redis connection rejects malformed DSNs before creating a client', functio
     'missing host' => 'redis://',
     'missing scheme' => '127.0.0.1:6379',
     'unsupported scheme' => 'http://127.0.0.1:6379',
+    'unsupported TLS scheme' => 'rediss://127.0.0.1:6379',
+    'unsupported TLS query' => 'redis://127.0.0.1:6379?tls=1',
+    'unsupported fragment' => 'redis://127.0.0.1:6379#tls',
+    'username only' => 'redis://named-user@127.0.0.1:6379',
+    'empty password' => 'valkey://named-user:@127.0.0.1:6379',
     'invalid database' => 'redis://127.0.0.1/database',
     'invalid port' => 'redis://127.0.0.1:0',
 ]);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Support\OptionalCassandra;
@@ -27,7 +28,7 @@ trait ScyllaAtomicOperations
         if ($row === null) {
             return false;
         }
-        $record = $this->decodeRecordFromBlob($row, $key);
+        $record = $this->decodeStateRecord($row, $key);
         if (!$record instanceof CacheRecord || $record->tags !== [] || $record->value !== $expected) {
             return false;
         }
@@ -47,12 +48,15 @@ trait ScyllaAtomicOperations
             if ($row === null) {
                 return $this->genericMiss($key);
             }
-            $record = $this->decodeRecordFromBlob($row, $key);
+            $record = $this->decodeStateRecord($row, $key);
+            if ($record instanceof CacheRecord && $record->tags !== []) {
+                return $this->genericMiss($key);
+            }
             if ($this->atomicApplied(
                 "DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey = ? IF payload = ?",
                 [...$this->atomicIdentity($key), OptionalCassandra::blob($row)],
             )) {
-                return $record instanceof CacheRecord && $record->tags === []
+                return $record instanceof CacheRecord
                     ? $this->genericItemFromRecord($key, $record) : $this->genericMiss($key);
             }
         }
@@ -121,7 +125,7 @@ trait ScyllaAtomicOperations
         if ($row === null) {
             return null;
         }
-        if ($this->decodeRecordFromBlob($row, $item->getKey()) instanceof CacheRecord) {
+        if ($this->decodeStateRecord($row, $item->getKey()) instanceof CacheRecord) {
             return false;
         }
 
@@ -131,7 +135,7 @@ trait ScyllaAtomicOperations
     /** @return list<int|string> */
     private function atomicIdentity(string $key): array
     {
-        return [$this->ns, $this->bucket($key), $this->mapData($key)];
+        return [$this->ns, CacheInput::bucket($key, $this->bucketCount), $this->mapData($key)];
     }
 
     /**
@@ -172,7 +176,7 @@ trait ScyllaAtomicOperations
         if ($row === null) {
             return null;
         }
-        $payload = ScyllaValueNormalizer::string($row['payload'] ?? null);
+        $payload = AdapterValueNormalizer::scyllaString($row['payload'] ?? null);
         if ($payload === null) {
             throw new RuntimeException('ScyllaDB atomic read returned an invalid payload.');
         }
@@ -185,14 +189,14 @@ trait ScyllaAtomicOperations
     {
         for ($bucket = 0; $bucket < $this->bucketCount; ++$bucket) {
             foreach ($this->queryRows("SELECT ckey FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ?", [$this->ns, $bucket]) as $row) {
-                $key = ScyllaValueNormalizer::string($row['ckey'] ?? null);
+                $key = AdapterValueNormalizer::scyllaString($row['ckey'] ?? null);
                 if ($key === null) {
                     throw new RuntimeException('ScyllaDB atomic clear returned an invalid key.');
                 }
                 $this->atomicApplied("DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey = ? IF EXISTS", [$this->ns, $bucket, $key]);
             }
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }

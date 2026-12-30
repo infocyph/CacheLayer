@@ -1,14 +1,18 @@
-=========================
-Runwire 4.0.1 integration
-=========================
+=======================
+Runwire 5.0 integration
+=======================
 
-CacheLayer supports an optional integration with Runwire 4.0.1. Runwire is not a
-core dependency: ordinary PHP-FPM, CLI, and other consumers continue to use the
-normal CacheLayer paths without installing it.
+CacheLayer 4.3 supports optional Runwire 5.0 integration. Ordinary PHP-FPM, CLI,
+and other consumers can use CacheLayer without installing Runwire.
 
 Install Runwire only in applications that already use it::
 
-   composer require infocyph/runwire:^4.0.1
+   composer require infocyph/runwire:^5.0
+
+Applications upgrading the host should review the `Runwire 5.0 migration guide
+<https://github.com/infocyph/Runwire/blob/5.0/docs/upgrade-5.0.rst>`_ for changes
+to listener and subprocess APIs. CacheLayer uses the same shared request and
+worker contexts across this upgrade.
 
 Ownership contract
 ==================

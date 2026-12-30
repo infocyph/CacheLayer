@@ -6,6 +6,7 @@ namespace Infocyph\CacheLayer\Cluster\Recovery;
 
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cluster\Cursor\CursorStoreInterface;
+use Infocyph\CacheLayer\Cluster\Cursor\SqliteCursorStore;
 use Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException;
 use Infocyph\CacheLayer\Cluster\Transport\InvalidationTransportInterface;
 
@@ -26,6 +27,9 @@ final readonly class ClusterRecoveryManager
     {
         if ($this->cursorStore->requiresRecovery()) {
             $this->clearLocalCache();
+            if ($this->cursorStore instanceof SqliteCursorStore) {
+                return $this->cursorStore->initializeIfMissing();
+            }
             $this->cursorStore->reset(null);
 
             return true;
@@ -38,28 +42,35 @@ final readonly class ClusterRecoveryManager
 
         $oldest = $this->transport->oldestAvailableId($this->cluster);
         if ($oldest === null) {
-            $this->clearLocalCache();
-            $this->cursorStore->reset(null);
-
-            return true;
+            return $this->clearAndReset($cursor, null);
         }
 
         if ($this->transport->isCursorBefore($cursor, $oldest)) {
-            $this->clearLocalCache();
-            $this->cursorStore->reset($oldest);
-
-            return true;
+            return $this->clearAndReset($cursor, $oldest);
         }
 
         $newest = $this->transport->newestAvailableId($this->cluster);
         if ($newest !== null && $this->transport->isCursorBefore($newest, $cursor)) {
-            $this->clearLocalCache();
-            $this->cursorStore->reset(null);
-
-            return true;
+            return $this->clearAndReset($cursor, null);
         }
 
         return false;
+    }
+
+    /**
+     * @throws ClusterCacheException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
+    private function clearAndReset(string $cursor, ?string $newCursor): true
+    {
+        $this->clearLocalCache();
+        if ($this->cursorStore instanceof SqliteCursorStore) {
+            $this->cursorStore->replaceIfCurrent($cursor, $newCursor);
+        } else {
+            $this->cursorStore->reset($newCursor);
+        }
+
+        return true;
     }
 
     /**

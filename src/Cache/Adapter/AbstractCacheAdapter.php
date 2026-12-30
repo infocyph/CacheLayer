@@ -4,22 +4,27 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheBatchResults;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Throwable;
 
 abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalCachePoolInterface
 {
-    /** @var array<string, CacheItemInterface> */
-    protected array $deferred = [];
+    use DeferredCacheWrites;
+
+    protected ?int $maxLocalTagGenerations = null;
+
+    protected bool $requiresValidRecords = false;
+
+    protected bool $strictBackendErrors = false;
 
     private ?CachePayloadCodec $codec = null;
-
-    private bool $committing = false;
 
     /** @var array<int|string, string> */
     private array $localMetadata = [];
@@ -40,13 +45,6 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
     }
 
-    /**
-     * @param list<string> $keys
-     * @return array<string, CacheItem>
-     */
-    #[\Override]
-    abstract public function multiFetch(array $keys): array;
-
     /** @param array<string, CacheItemInterface> $items */
     #[\Override]
     abstract public function saveItems(array $items): bool;
@@ -57,6 +55,9 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
      */
     public function assertOptionsCompatible(CacheOptions $options): void
     {
+        if ($this->options === null && $this->deferred !== [] && $options->maxDeferredBytes !== null) {
+            throw new \LogicException('Configure the deferred byte budget before queuing cache values.');
+        }
         if ($this->options !== null && $this->options != $options) {
             throw new \LogicException('Cache options cannot change after the adapter is bound to a facade.');
         }
@@ -73,29 +74,6 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
     }
 
-    #[\Override]
-    public function commit(): bool
-    {
-        if ($this->deferred === []) {
-            return true;
-        }
-
-        $deferred = $this->deferred;
-        $this->committing = true;
-
-        try {
-            $saved = $this->saveItems($deferred);
-        } finally {
-            $this->committing = false;
-        }
-
-        if ($saved) {
-            $this->deferred = [];
-        }
-
-        return $saved;
-    }
-
     /**
      * @internal
      * @throws \LogicException
@@ -104,6 +82,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     {
         $this->assertOptionsCompatible($options);
         $this->options ??= $options;
+        $this->strictBackendErrors = !$options->failOpen;
+        $this->requiresValidRecords = $this->strictBackendErrors && $options->integrityKey !== null;
     }
 
     /**
@@ -129,7 +109,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     /**
      * @param array<array-key, string> $keys
-     * @return array<string, CacheItem>
+     * @return array<string, CacheItemInterface>
+     * @throws Throwable
      */
     #[\Override]
     public function getItems(array $keys = []): array
@@ -156,12 +137,28 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     #[\Override]
     public function getTagGenerations(array $tags): array
     {
+        if (!$this->hasLocalTagCapacity($tags)) {
+            return $this->readLocalTagGenerations($tags);
+        }
+
         $generations = [];
         foreach ($tags as $tag) {
             $generations[$tag] = $this->localMetadata[$tag] ??= self::newGeneration();
         }
 
         return $generations;
+    }
+
+    /**
+     * @throws CacheBackendException
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \RuntimeException
+     * @throws Throwable
+     */
+    #[\Override]
+    public function hasItem(string $key): bool
+    {
+        return $this->getItem($key)->isHit();
     }
 
     #[\Override]
@@ -172,6 +169,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
      */
     #[\Override]
     public function internalQueue(CacheItemInterface $item): bool
@@ -179,10 +178,30 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return $this->saveDeferred($item);
     }
 
+    /**
+     * @param list<string> $keys
+     * @return array<string, CacheItemInterface>
+     * @throws Throwable
+     */
+    #[\Override]
+    public function multiFetch(array $keys): array
+    {
+        $items = [];
+        foreach ($keys as $key) {
+            $items[$key] = $this->getItem($key);
+        }
+
+        return $items;
+    }
+
     /** @param list<string> $tags */
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
+        if (!$this->hasLocalTagCapacity($tags)) {
+            return false;
+        }
+
         foreach ($tags as $tag) {
             $this->localMetadata[$tag] = self::newGeneration();
         }
@@ -190,25 +209,9 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return true;
     }
 
-    /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function saveDeferred(CacheItemInterface $item): bool
-    {
-        if (!$this->supportsItem($item)) {
-            return false;
-        }
-
-        $snapshot = $this->deferredSnapshot($item);
-        $this->deferred[$this->deferredKey($item->getKey())] = $snapshot;
-
-        return true;
-    }
-
     protected static function isGeneration(mixed $value): bool
     {
-        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value);
+        return CacheInput::isGeneration($value);
     }
 
     protected static function newGeneration(): string
@@ -216,13 +219,23 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return bin2hex(random_bytes(16));
     }
 
-    protected static function normalizeGeneration(mixed $value): ?string
+    /**
+     * @param list<string> $tags
+     * @return array<int|string, string>
+     */
+    protected static function newTagGenerations(array $tags): array
     {
-        if (!is_string($value) || strlen($value) !== 32 || !ctype_xdigit($value)) {
-            return null;
+        $generations = [];
+        foreach ($tags as $tag) {
+            $generations[$tag] = self::newGeneration();
         }
 
-        return strtolower($value);
+        return $generations;
+    }
+
+    protected static function normalizeGeneration(mixed $value): ?string
+    {
+        return CacheInput::normalizeGeneration($value);
     }
 
     protected function decodeRecordFromBase64(string $payload, ?string $key = null): ?CacheRecord
@@ -241,49 +254,15 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
             : null;
     }
 
-    /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    protected function deferredRead(string $key): ?CacheItem
+    /** @throws CacheBackendException */
+    protected function decodeStateRecord(string|false $blob, ?string $key = null): ?CacheRecord
     {
-        $pending = $this->deferred[$this->deferredKey($key)] ?? null;
-        if (!$pending instanceof CacheItem) {
-            return null;
-        }
-        if (!$pending->isHit()) {
-            return new CacheItem($this, $key);
+        $record = $blob === false ? null : $this->payloadCodec()->decode($blob, $this->storageIdentity, $key);
+        if ($record === null && $this->requiresValidRecords) {
+            throw new CacheBackendException('The stored cache record was rejected.');
         }
 
-        return clone $pending;
-    }
-
-    /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    protected function discardDeferredKey(string $key): void
-    {
-        CacheInput::key($key);
-        if ($this->committing) {
-            return;
-        }
-
-        unset($this->deferred[$this->deferredKey($key)]);
-    }
-
-    /**
-     * @param array<array-key, string> $keys
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    protected function discardDeferredKeys(array $keys): void
-    {
-        $keys = CacheInput::keys($keys);
-        if ($this->committing) {
-            return;
-        }
-
-        foreach ($keys as $key) {
-            unset($this->deferred[$this->deferredKey($key)]);
-        }
+        return $record !== null && !CachePayloadCodec::isExpired($record->expiresAt) ? $record : null;
     }
 
     /**
@@ -309,6 +288,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      */
     protected function genericDeleteAndMiss(string $key): CacheItem
     {
@@ -319,6 +299,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     /**
      * @param callable(): bool $onInvalid
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     protected function genericFromBase64WithInvalidator(
@@ -336,6 +317,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     /**
      * @param callable(): bool $onInvalid
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     protected function genericFromBlobWithInvalidator(
@@ -352,11 +334,27 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     }
 
     /**
+     * @throws CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
+    protected function genericFromStateBlob(string $key, string|false|null $blob): CacheItem
+    {
+        $pending = $this->deferredRead($key);
+        if ($pending !== null) {
+            return $pending;
+        }
+
+        $record = $blob === null ? null : $this->decodeStateRecord($blob, $key);
+
+        return $record === null ? $this->genericMiss($key) : $this->genericItemFromRecord($key, $record);
+    }
+
+    /**
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     protected function genericItemFromRecord(string $key, CacheRecord $record): CacheItem
     {
-        CacheInput::key($key);
         $pending = $this->deferredRead($key);
         if ($pending !== null) {
             return $pending;
@@ -367,24 +365,50 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
             $key,
             $record->value,
             true,
-            CachePayloadCodec::toDateTime($record->expiresAt),
+            $record->expiresAt,
             $record->tags,
         );
     }
 
     /**
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     protected function genericMiss(string $key): CacheItem
     {
-        CacheInput::key($key);
-
         return $this->deferredRead($key) ?? new CacheItem($this, $key);
+    }
+
+    /** @param array<int|string, string> $tags */
+    protected function localTagsAreCurrent(array $tags): bool
+    {
+        foreach ($tags as $tag => $generation) {
+            $tag = (string) $tag;
+            if (($this->localMetadata[$tag] ?? null) !== $generation) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     protected function options(): CacheOptions
     {
         return $this->options ??= new CacheOptions();
+    }
+
+    protected function ownsItem(CacheItemInterface $item): bool
+    {
+        return $item instanceof CacheItem && $item->belongsTo($this);
+    }
+
+    /**
+     * @param list<string> $tags
+     * @return array<int|string, string>
+     */
+    protected function readLocalTagGenerations(array $tags): array
+    {
+        return array_intersect_key($this->localMetadata, array_fill_keys($tags, true));
     }
 
     protected function resetLocalMetadata(): void
@@ -408,6 +432,24 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         }
 
         return $writer($item, $expiration);
+    }
+
+    /** @param array<int|string, string> $generations */
+    protected function storeLocalTagGenerations(array $generations): bool
+    {
+        if (!$this->hasLocalTagCapacity(array_keys($generations))) {
+            return false;
+        }
+
+        foreach ($generations as $tag => $generation) {
+            $tag = (string) $tag;
+            if (!self::isGeneration($generation)) {
+                return false;
+            }
+            $this->localMetadata[$tag] = strtolower($generation);
+        }
+
+        return true;
     }
 
     /**
@@ -445,25 +487,21 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return true;
     }
 
-    private function deferredKey(string $key): string
-    {
-        return "key:\0" . $key;
-    }
-
     /**
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     * @param array<int|string, string> $snapshot
+     * @throws \RuntimeException
+     * @throws Throwable
      */
-    private function deferredSnapshot(CacheItemInterface $item): CacheItem
+    final protected function tagSnapshotIsCurrent(array $snapshot): bool
     {
-        $ttl = $item instanceof CacheItem ? $item->ttlSeconds() : null;
-        $tags = $item instanceof CacheItem ? $item->getTagGenerations() : [];
-
-        return new CacheItem($this, $item->getKey(), $item->get(), true)
-            ->expiresAfter($ttl)
-            ->setTagGenerations($tags);
+        return $snapshot === [] || CacheBatchResults::tagSnapshotMatches(
+            $snapshot,
+            $this->getTagGenerations(array_map(strval(...), array_keys($snapshot))),
+        );
     }
 
     /**
+     * @throws CacheBackendException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     private function genericFromEncodedWithInvalidator(
@@ -490,9 +528,12 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
         return $this->genericItemFromRecord($key, $record);
     }
 
-    private function ownsItem(CacheItemInterface $item): bool
+    /** @param list<int|string> $tags */
+    private function hasLocalTagCapacity(array $tags): bool
     {
-        return $item instanceof CacheItem && $item->belongsTo($this);
+        return $this->maxLocalTagGenerations === null
+            || count(array_diff_key(array_fill_keys($tags, true), $this->localMetadata))
+                <= $this->maxLocalTagGenerations - count($this->localMetadata);
     }
 
     private function payloadCodec(): CachePayloadCodec

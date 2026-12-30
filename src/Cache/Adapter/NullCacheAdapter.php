@@ -12,7 +12,7 @@ final class NullCacheAdapter extends AbstractCacheAdapter
     #[\Override]
     public function clear(): bool
     {
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -38,6 +38,10 @@ final class NullCacheAdapter extends AbstractCacheAdapter
         return true;
     }
 
+    /**
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
+     */
     #[\Override]
     public function getItem(string $key): CacheItem
     {
@@ -51,35 +55,7 @@ final class NullCacheAdapter extends AbstractCacheAdapter
     #[\Override]
     public function getTagGenerations(array $tags): array
     {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $generations;
-    }
-
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
-     * @param array $keys The keys argument.
-     * @phpstan-param list<string> $keys
-     * @phpstan-return array<string, CacheItem>
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function multiFetch(array $keys): array
-    {
-        $items = [];
-        foreach ($keys as $key) {
-            $items[$key] = $this->genericMiss($key);
-        }
-
-        return $items;
+        return self::newTagGenerations($tags);
     }
 
     /** @param list<string> $tags */

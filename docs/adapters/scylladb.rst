@@ -16,7 +16,8 @@ Requirements:
 Highlights:
 
 * keyspace/table-backed cache entries with bounded partition buckets
-* bucket-grouped ``IN`` reads and bounded unlogged write batches
+* bucket-grouped reads, tag lookups, deletes, and unlogged write batches,
+  with at most 50 keys or tags in each statement
 * schema bootstrap with ``CREATE TABLE IF NOT EXISTS``
 * native Scylla TTL on data rows, plus the absolute expiration timestamp used
   for read-time validation

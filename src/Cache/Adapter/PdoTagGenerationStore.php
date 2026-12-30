@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use PDO;
 use PDOException;
 use RuntimeException;
@@ -12,6 +13,8 @@ use RuntimeException;
 final class PdoTagGenerationStore
 {
     private const int BATCH_SIZE = 250;
+
+    private const int INSERT_BATCH_SIZE = 200;
 
     private const string KIND_TAG = 'tag';
 
@@ -35,7 +38,7 @@ final class PdoTagGenerationStore
         $generations = [];
         $missing = [];
         foreach ($tags as $tag) {
-            $generation = self::normalize($stored[$tag] ?? null);
+            $generation = CacheInput::normalizeGeneration($stored[$tag] ?? null);
             if ($generation !== null) {
                 $generations[$tag] = $generation;
 
@@ -47,16 +50,14 @@ final class PdoTagGenerationStore
             $missing[] = [$tag, bin2hex(random_bytes(16))];
         }
 
-        foreach ($missing as [$tag, $candidate]) {
-            self::insertIfMissing($pdo, $driver, $table, $namespace, $tag, $candidate);
-        }
         if ($missing === []) {
             return $generations;
         }
 
+        self::insertMissing($pdo, $driver, $table, $namespace, $missing);
         $actual = self::fetch($pdo, $table, $namespace, array_column($missing, 0));
         foreach ($missing as [$tag]) {
-            $generation = self::normalize($actual[$tag] ?? null);
+            $generation = CacheInput::normalizeGeneration($actual[$tag] ?? null);
             if ($generation === null) {
                 throw new RuntimeException('Unable to initialize PDO tag generation.');
             }
@@ -80,11 +81,13 @@ final class PdoTagGenerationStore
                 . "WHERE namespace = ? AND kind = ? AND cache_key IN ({$marks})",
             );
             $statement->execute([$namespace, self::KIND_TAG, ...$chunk]);
-            foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                if (!is_array($row) || !is_string($row['cache_key'] ?? null)) {
+            /** @var list<array<string, mixed>> $rows */
+            $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                if (!is_string($row['cache_key'] ?? null)) {
                     continue;
                 }
-                $payload = AdapterValueNormalizer::pdoPayload($row['payload'] ?? null);
+                $payload = AdapterValueNormalizer::pdoPayload($row['payload'] ?? null, 32);
                 if (is_string($payload)) {
                     $stored[$row['cache_key']] = $payload;
                 }
@@ -94,44 +97,51 @@ final class PdoTagGenerationStore
         return $stored;
     }
 
-    /**
-     * @throws PDOException
-     */
-    private static function insertIfMissing(
-        PDO $pdo,
-        string $driver,
-        string $table,
-        string $namespace,
-        string $tag,
-        string $generation,
-    ): void {
-        $sql = match ($driver) {
-            'pgsql', 'sqlite' => "INSERT INTO {$table} "
-                . '(namespace, kind, cache_key, payload, expires) VALUES (?, ?, ?, ?, NULL) '
-                . 'ON CONFLICT(namespace, kind, cache_key) DO NOTHING',
-            'mysql', 'mariadb' => "INSERT INTO {$table} "
-                . '(namespace, kind, cache_key, payload, expires) VALUES (?, ?, ?, ?, NULL) '
-                . 'ON DUPLICATE KEY UPDATE cache_key = cache_key',
-            default => "INSERT INTO {$table} "
-                . '(namespace, kind, cache_key, payload, expires) VALUES (?, ?, ?, ?, NULL)',
-        };
-
+    /** @throws PDOException */
+    private static function insertGeneric(PDO $pdo, string $table, string $namespace, string $tag, string $value): void
+    {
         try {
-            $pdo->prepare($sql)->execute([$namespace, self::KIND_TAG, $tag, $generation]);
+            $pdo->prepare("INSERT INTO {$table} (namespace, kind, cache_key, payload, expires) VALUES (?, ?, ?, ?, NULL)")
+                ->execute([$namespace, self::KIND_TAG, $tag, $value]);
         } catch (PDOException $failure) {
-            if (in_array($driver, ['pgsql', 'sqlite', 'mysql', 'mariadb'], true)) {
-                throw $failure;
-            }
-            if (self::normalize(self::fetch($pdo, $table, $namespace, [$tag])[$tag] ?? null) === null) {
+            if (CacheInput::normalizeGeneration(self::fetch($pdo, $table, $namespace, [$tag])[$tag] ?? null) === null) {
                 throw $failure;
             }
         }
     }
 
-    private static function normalize(mixed $value): ?string
-    {
-        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value)
-            ? strtolower($value)
-            : null;
+    /**
+     * @param non-empty-list<array{string, string}> $missing
+     * @throws PDOException
+     */
+    private static function insertMissing(
+        PDO $pdo,
+        string $driver,
+        string $table,
+        string $namespace,
+        array $missing,
+    ): void {
+        $sql = "INSERT INTO {$table} (namespace, kind, cache_key, payload, expires) VALUES ";
+        $conflict = match ($driver) {
+            'pgsql', 'sqlite' => 'ON CONFLICT(namespace, kind, cache_key) DO NOTHING',
+            'mysql', 'mariadb' => 'ON DUPLICATE KEY UPDATE cache_key = cache_key',
+            default => null,
+        };
+        if ($conflict === null) {
+            foreach ($missing as [$tag, $generation]) {
+                self::insertGeneric($pdo, $table, $namespace, $tag, $generation);
+            }
+
+            return;
+        }
+
+        foreach (array_chunk($missing, self::INSERT_BATCH_SIZE) as $chunk) {
+            $values = implode(',', array_fill(0, count($chunk), '(?, ?, ?, ?, NULL)'));
+            $parameters = [];
+            foreach ($chunk as [$tag, $generation]) {
+                array_push($parameters, $namespace, self::KIND_TAG, $tag, $generation);
+            }
+            $pdo->prepare($sql . $values . ' ' . $conflict)->execute($parameters);
+        }
     }
 }

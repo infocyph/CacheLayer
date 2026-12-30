@@ -12,6 +12,13 @@ use PhpBench\Attributes as Bench;
 #[Bench\Revs(1000)]
 final class ClosureSerializerBench
 {
+    private readonly string $integrityKey;
+
+    public function __construct()
+    {
+        $this->integrityKey = random_bytes(32);
+    }
+
     /**
      * @throws \InvalidArgumentException
      * @throws \UnexpectedValueException
@@ -36,7 +43,7 @@ final class ClosureSerializerBench
      */
     public function benchSignedClosure(): int
     {
-        $serializer = ClosureSerializer::signed('benchmark-signing-key');
+        $serializer = ClosureSerializer::signed($this->integrityKey);
         $payload = $serializer->serialize(static fn(int $value): int => $value + 5);
         $restored = $serializer->unserialize($payload);
 

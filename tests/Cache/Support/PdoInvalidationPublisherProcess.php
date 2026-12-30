@@ -35,7 +35,7 @@ function writePublisherState(mixed $stream, string $value): void
  */
 function publisherArguments(mixed $arguments): array
 {
-    if (!is_array($arguments) || !array_is_list($arguments) || count($arguments) !== 8) {
+    if (!is_array($arguments) || !array_is_list($arguments) || count($arguments) !== 4) {
         throw new RuntimeException('Invalid concurrent invalidation publisher arguments.');
     }
 
@@ -54,14 +54,12 @@ $arguments = publisherArguments(json_decode($input, true, 512, JSON_THROW_ON_ERR
 $dsn = publisherArgument($arguments[0] ?? null);
 $user = publisherArgument($arguments[1] ?? null);
 $password = publisherArgument($arguments[2] ?? null);
-$cluster = publisherArgument($arguments[3] ?? null);
-$identifier = publisherArgument($arguments[4] ?? null);
-$commit = publisherArgument($arguments[5] ?? null);
-$hold = publisherArgument($arguments[6] ?? null);
-$origin = publisherArgument($arguments[7] ?? null);
-if (!in_array($hold, ['0', '150000'], true) || !in_array($commit, ['0', '1'], true)) {
-    throw new RuntimeException('Invalid publisher control arguments.');
-}
+[$cluster, $identifier, $commit] = match ($arguments[3] ?? null) {
+    'ordered' => ['ordered-cluster', 'second', true],
+    'rollback' => ['rollback-cluster', 'committed', true],
+    'death' => ['death-cluster', 'aborted', false],
+    default => throw new RuntimeException('Invalid publisher scenario.'),
+};
 
 $state = fopen('php://fd/3', 'r+');
 $result = fopen('php://fd/4', 'r+');
@@ -76,16 +74,15 @@ try {
     writePublisherState($state, 'started');
     $id = $transport->publishWithinTransaction(
         $connection,
-        InvalidationEvent::key($cluster, 'application', $identifier, $origin),
+        InvalidationEvent::key($cluster, 'application', $identifier, 'worker-child'),
     );
     writePublisherState($state, 'acquired');
 
-    if ($hold === '150000') {
-        usleep(150_000);
-    }
-    if ($commit === '1') {
+    if ($commit) {
         $connection->commit();
         writePublisherState($result, $id);
+    } else {
+        usleep(150_000);
     }
 } finally {
     fclose($state);

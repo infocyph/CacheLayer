@@ -15,6 +15,7 @@ namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Closure;
+use Fiber;
 use InvalidArgumentException;
 use Redis;
 use RuntimeException;
@@ -23,8 +24,10 @@ use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Support\RedisValueGuard;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Infocyph\CacheLayer\Tests\Support\AtomicCounterProcessProbe;
 
 /* ── skip whole file when Redis unavailable ───────────────────────── */
@@ -190,6 +193,26 @@ test('Redis setIfAbsent is conditional and TTL-aware', function () use (&$redisF
         ->and($redisFixtureCache->get('claim'))->toBe('after-expiry');
 });
 
+test('Redis batches cold tag initialization and preserves a generation created before the script', function () use (&$redisFixtureRedisClient): void {
+    $adapter = new \Infocyph\CacheLayer\Cache\Adapter\RedisCacheAdapter('cold-tags', client: $redisFixtureRedisClient);
+    $cache = new Cache($adapter, options: new CacheOptions(failOpen: false, redisScriptCache: true));
+    $tags = array_map(static fn(int $index): string => (string) $index, range(0, 300));
+
+    expect($cache->setTagged('record', 'value', $tags))->toBeTrue()
+        ->and($cache->setTagged('warm', 'value', $tags))->toBeTrue();
+    $item = \Infocyph\CacheLayer\Tests\Support\CacheFixture::item($cache, 'record');
+    expect($item->getTagGenerations())->toHaveCount(301)
+        ->and($cache->invalidateTag('128'))->toBeTrue()
+        ->and($cache->getMultiple(['record', 'warm']))->toBe(['record' => null, 'warm' => null]);
+
+    $winner = bin2hex(random_bytes(16));
+    expect($redisFixtureRedisClient->set('cold-tags:m:tag:existing', $winner))->toBeTrue();
+    // A peer can publish a generation after the initial batch read but before initialization.
+    $initialize = new \ReflectionMethod($adapter, 'initializeMissingTagBatches');
+    expect($initialize->invoke($adapter, ['existing', 'fresh']))->toMatchArray(['existing' => $winner])
+        ->and($redisFixtureRedisClient->get('cold-tags:m:tag:existing'))->toBe($winner);
+});
+
 test('Redis setIfAbsent can replace a stale tagged physical record', function () use (&$redisFixtureCache): void {
     $atomic = $redisFixtureCache->atomic() ?? throw new \RuntimeException('The test requires atomic cache capability.');
     $redisFixtureCache->setTagged('claim', 'stale', ['group']);
@@ -207,6 +230,71 @@ test('Redis compareAndSet strictly replaces one live untagged value', function (
         ->and($atomic->compareAndSet('version', 1, 2, 30))->toBeTrue()
         ->and($redisFixtureCache->get('version'))->toBe(2)
         ->and($atomic->compareAndSet('version', 1, 3, 30))->toBeFalse();
+});
+
+test('Redis compareAndSet can refresh the TTL of the same untagged value', function () use (&$redisFixtureCache, &$redisFixtureRedisClient): void {
+    $atomic = $redisFixtureCache->atomic() ?? throw new RuntimeException('The test requires atomic cache capability.');
+    $physical = 'tests:d:ttl-refresh';
+    expect($redisFixtureCache->set('ttl-refresh', null, 15))->toBeTrue()
+        ->and($atomic->compareAndSet('ttl-refresh', false, false, 90))->toBeFalse()
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeLessThanOrEqual(15)
+        ->and($atomic->compareAndSet('ttl-refresh', null, null, 90))->toBeTrue()
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeGreaterThan(15)
+        ->and($redisFixtureCache->get('ttl-refresh', 'missing'))->toBeNull()
+        ->and($atomic->compareAndSet('missing', null, null, 90))->toBeFalse();
+});
+
+test('Redis exchange preserves strict values, expiration and deferred state', function () use (&$redisFixtureCache): void {
+    $exchange = $redisFixtureCache->atomicExchange() ?? throw new RuntimeException('Expected Redis exchange capability.');
+    expect(Cache::memory()->atomicExchange())->toBeNull()
+        ->and($exchange->getAndSet('exchange', null, 60, 'missing'))->toBe('missing')
+        ->and($exchange->compareAndDelete('exchange', false))->toBeFalse()
+        ->and($exchange->getAndSet('exchange', 'stored', 60, 'missing'))->toBeNull()
+        ->and($exchange->getAndSet('exchange', 'ignored', 0, 'skipped'))->toBe('skipped')
+        ->and($redisFixtureCache->saveDeferred($redisFixtureCache->getItem('exchange')->set('deferred')))->toBeTrue()
+        ->and($exchange->getAndSet('exchange', 'new', 60))->toBe('stored')
+        ->and($redisFixtureCache->commit())->toBeTrue()
+        ->and($redisFixtureCache->get('exchange'))->toBe('new')
+        ->and($exchange->compareAndDelete('exchange', 'old'))->toBeFalse()
+        ->and($exchange->compareAndDelete('exchange', 'new'))->toBeTrue()
+        ->and($exchange->compareAndDelete('exchange', 'new'))->toBeFalse()
+        ->and($redisFixtureCache->has('exchange'))->toBeFalse();
+});
+
+test('strict Redis exchange preserves rejected records and live tagged records', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('exchange-signed', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        failOpen: false,
+    ));
+    $exchange = $cache->atomicExchange() ?? throw new RuntimeException('Expected Redis exchange capability.');
+    $unsigned = (new \Infocyph\CacheLayer\Cache\Adapter\CachePayloadCodec())->encode('legacy', null);
+    expect($redisFixtureRedisClient->set('exchange-signed:d:legacy', $unsigned))->toBeTrue()
+        ->and(fn(): bool => $exchange->compareAndDelete('legacy', 'legacy'))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $exchange->getAndSet('legacy', 'new'))->toThrow(CacheBackendException::class)
+        ->and($redisFixtureRedisClient->get('exchange-signed:d:legacy'))->toBe($unsigned)
+        ->and($cache->setTagged('tagged', 'live', ['group']))->toBeTrue()
+        ->and($exchange->compareAndDelete('tagged', 'live'))->toBeFalse()
+        ->and(fn(): mixed => $exchange->getAndSet('tagged', 'new'))->toThrow(CacheBackendException::class)
+        ->and($cache->get('tagged'))->toBe('live');
+});
+
+test('Redis exchange detects a concurrent replacement and returns the actual previous value', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('exchange-race', client: $redisFixtureRedisClient, options: new CacheOptions(
+        allowObjects: true,
+        failOpen: false,
+    ));
+    $exchange = $cache->atomicExchange() ?? throw new RuntimeException('Expected Redis exchange capability.');
+    $pausing = new PausingArrayCacheValue(pauseOnRead: true);
+    expect($cache->set('record', $pausing))->toBeTrue();
+
+    $worker = new Fiber(fn(): mixed => $exchange->getAndSet('record', 'replacement'));
+    $worker->start();
+    expect($worker->isSuspended())->toBeTrue()
+        ->and($cache->set('record', 'concurrent'))->toBeTrue();
+    $worker->resume();
+
+    expect($worker->getReturn())->toBe('concurrent')
+        ->and($cache->get('record'))->toBe('replacement');
 });
 
 test('Redis compareAndSet does not claim atomic tag coordination', function () use (&$redisFixtureCache): void {
@@ -368,6 +456,9 @@ test('Redis atomic counters preserve TTL, decrement, overflow, and invalid-value
     $ttlBefore = $redisFixtureRedisClient->ttl($physical);
     $later = $counters->decrement('window', 2, 30);
     $ttlAfter = $redisFixtureRedisClient->ttl($physical);
+    if (!is_int($ttlBefore) || !is_int($ttlAfter)) {
+        throw new RuntimeException('Redis did not return the counter TTL.');
+    }
 
     expect($first->initialized)->toBeTrue()
         ->and($later->initialized)->toBeFalse()
@@ -378,13 +469,43 @@ test('Redis atomic counters preserve TTL, decrement, overflow, and invalid-value
 
     $redisFixtureRedisClient->set('cachelayer:counter:tests:max', (string) PHP_INT_MAX);
     expect($counters->get('max'))->toBe(PHP_INT_MAX)
-        ->and(fn () => $counters->increment('max'))->toThrow(AtomicCounterException::class);
+        ->and(fn () => $counters->increment('max'))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('max'))->toBe(PHP_INT_MAX)
+        ->and(fn () => $counters->increment('invalid-ttl', ttlSeconds: PHP_INT_MAX))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('invalid-ttl'))->toBeNull();
 
     $redisFixtureRedisClient->set('cachelayer:counter:tests:out-of-range', '9223372036854775808');
     $redisFixtureRedisClient->set('cachelayer:counter:tests:malformed', '12x');
+    $redisFixtureRedisClient->lPush('cachelayer:counter:tests:wrong-type', 'unexpected');
     expect(fn () => $counters->get('out-of-range'))->toThrow(AtomicCounterException::class)
-        ->and(fn () => $counters->get('malformed'))->toThrow(AtomicCounterException::class);
+        ->and(fn () => $counters->get('malformed'))->toThrow(AtomicCounterException::class)
+        ->and(fn () => $counters->get('wrong-type'))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('missing'))->toBeNull();
 });
+
+test('Redis counters leave caller-owned queued work and counter state intact', function (int $mode) use (&$redisFixtureRedisClient): void {
+    $client = $redisFixtureRedisClient;
+    $counters = AtomicCounters::redis('tests', client: $client);
+    expect($counters->increment('retained', 7)->value)->toBe(7);
+
+    $client->multi($mode);
+    try {
+        $client->set('caller-work', 'ready');
+        expect(fn() => $counters->increment('refused'))->toThrow(AtomicCounterException::class)
+            ->and(fn() => $counters->delete('retained'))->toThrow(AtomicCounterException::class)
+            ->and(fn() => $counters->get('retained'))->toThrow(AtomicCounterException::class)
+            ->and(fn() => $counters->resetIfEquals('retained', 7))->toThrow(AtomicCounterException::class)
+            ->and($client->exec())->toBe([true])
+            ->and($client->get('caller-work'))->toBe('ready')
+            ->and($counters->get('refused'))->toBeNull()
+            ->and($counters->get('retained'))->toBe(7);
+    } finally {
+        if ($client->getMode() !== Redis::ATOMIC) {
+            $client->discard();
+        }
+        $client->del('caller-work');
+    }
+})->with(['transaction' => [Redis::MULTI], 'pipeline' => [Redis::PIPELINE]]);
 
 test('Redis atomic counter initialization has exactly one winner under contention', function () use ($redisHost, $redisPort, $redisPassword, &$redisFixtureRedisClient): void {
     $counters = AtomicCounters::redis('tests', client: $redisFixtureRedisClient);
@@ -399,6 +520,64 @@ test('Redis atomic counter initialization has exactly one winner under contentio
 
     expect($wins)->toBe(1)
         ->and($counters->get('contended-counter'))->toBe(8);
+});
+
+test('Redis sliding counter renewal leaves the value and expiration intact on rejection', function () use (&$redisFixtureRedisClient): void {
+    $counters = AtomicCounters::redis('tests', client: $redisFixtureRedisClient);
+    $physical = 'cachelayer:counter:tests:sliding';
+
+    expect($counters->changeSliding('sliding', PHP_INT_MAX, 30)->initialized)->toBeTrue()
+        ->and(fn() => $counters->changeSliding('sliding', 1, 300))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('sliding'))->toBe(PHP_INT_MAX)
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeLessThanOrEqual(30)
+        ->and($counters->changeSliding('sliding', PHP_INT_MIN, 300)->value)->toBe(-1)
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeGreaterThan(30)
+        ->and(fn() => $counters->changeSliding('sliding', 1, PHP_INT_MAX))->toThrow(AtomicCounterException::class)
+        ->and($counters->get('sliding'))->toBe(-1)
+        ->and($redisFixtureRedisClient->ttl($physical))->toBeLessThanOrEqual(300);
+});
+
+test('a Redis Stream read failure preserves cursor progress and local cache data', function () use (&$redisFixtureRedisClient): void {
+    $cluster = 'stream-read-failure';
+    $transport = new \Infocyph\CacheLayer\Cluster\Transport\RedisStreamInvalidationTransport($redisFixtureRedisClient);
+    $event = \Infocyph\CacheLayer\Cluster\Event\InvalidationEvent::key($cluster, 'application', 'item', 'writer');
+    $cursor = new \Infocyph\CacheLayer\Cluster\Cursor\SqliteCursorStore(
+        ':memory:',
+        $cluster,
+        'reader',
+        'application',
+        'test-history',
+        new \PDO('sqlite::memory:'),
+    );
+    $cache = Cache::memory($cluster);
+    $recovery = new \Infocyph\CacheLayer\Cluster\Recovery\ClusterRecoveryManager($cache, $cursor, $transport, $cluster);
+    expect($transport->consumeAfter($cluster, null, 1)->events)->toBe([])
+        ->and($transport->oldestAvailableId($cluster))->toBeNull()
+        ->and($transport->newestAvailableId($cluster))->toBeNull();
+
+    $id = $transport->publish($event);
+    $cursor->advance($id);
+    expect($cache->set('item', 'value'))->toBeTrue()
+        ->and($redisFixtureRedisClient->set('cachelayer:invalidation:' . $cluster, 'invalid stream type'))->toBeTrue();
+
+    expect(fn() => $transport->consumeAfter($cluster, $id, 1))
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException::class)
+        ->and(fn() => $transport->newestAvailableId($cluster))
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException::class)
+        ->and(fn() => $recovery->recoverIfRequired())
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException::class)
+        ->and($cursor->current())->toBe($id)
+        ->and($cache->get('item'))->toBe('value');
+});
+
+test('Redis can split expiring bulk writes into bounded pipelines', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('chunked-pipeline', client: $redisFixtureRedisClient, options: new CacheOptions(redisPipelineChunkSize: 2));
+    $values = ['a' => 0, 'b' => false, 'c' => null, 'd' => 'fourth', 'e' => ['last']];
+
+    expect($cache->setMultiple($values, 300))->toBeTrue()
+        ->and($cache->getMultiple(array_keys($values)))->toBe($values)
+        ->and(fn() => new CacheOptions(redisPipelineChunkSize: 0))
+        ->toThrow(CacheInvalidArgumentException::class);
 });
 
 test('Redis stale cleanup never deletes or overwrites a concurrent replacement', function () use (&$redisFixtureRedisClient): void {
@@ -450,8 +629,9 @@ test('Redis clear in boundary namespace preserves counters locks and invalidatio
     expect($cache->set('ordinary', 'value'))->toBeTrue()
         ->and($counters->increment('window', 5, 30)->value)->toBe(5);
 
-    $held = $locks->acquire('boundary-lock', 0.0, 30.0);
-    expect($held)->not->toBeNull();
+    $held = $locks->acquire('boundary-lock', 0.0, 30.0)
+        ?? throw new RuntimeException('Unable to acquire test lock.');
+    expect($held->leaseSeconds)->toBe(30.0);
 
     $eventId = $transport->publish(
         \Infocyph\CacheLayer\Cluster\Event\InvalidationEvent::key(
@@ -469,7 +649,17 @@ test('Redis clear in boundary namespace preserves counters locks and invalidatio
         ->and($locks->acquire('boundary-lock', 0.0, 30.0))->toBeNull()
         ->and($redisFixtureRedisClient->xLen('cachelayer:invalidation:clear-boundary'))->toBe(1);
 
-    $locks->release($held);
+    expect($locks->refresh($held, 30.0))->toBeTrue()
+        ->and($redisFixtureRedisClient->pExpire($held->key, 0))->toBeTrue();
+    $replacement = $locks->acquire('boundary-lock', 0.0, 30.0);
+    $replacement ??= throw new RuntimeException('Unable to replace the expired test lock.');
+    try {
+        $locks->release($held);
+        expect($locks->refresh($held, 30.0))->toBeFalse()
+            ->and($locks->refresh($replacement, 30.0))->toBeTrue();
+    } finally {
+        $locks->release($replacement);
+    }
 });
 
 test('Redis compare-safe cleanup preserves a concurrent replacement', function () use (&$redisFixtureRedisClient): void {
@@ -599,4 +789,94 @@ test('Redis counter deletion preserves missing-key success', function () use (&$
     expect($counters->delete('counter'))->toBeTrue()
         ->and($counters->get('counter'))->toBeNull()
         ->and($counters->delete('counter'))->toBeTrue();
+});
+
+test('cached Redis scripts load on confirmed absence and avoid replaying a successful nil result', function () use (&$redisFixtureRedisClient): void {
+    $key = 'script-cache:' . bin2hex(random_bytes(8));
+    $script = "-- {$key}\nreturn redis.call('INCR', KEYS[1])";
+
+    expect(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $script, [$key], 1, true))->toBe(1)
+        ->and($redisFixtureRedisClient->script('FLUSH'))->toBeTrue()
+        ->and(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $script, [$key], 1, true))->toBe(2)
+        ->and($redisFixtureRedisClient->getLastError())->toBeNull()
+        ->and(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $script, [$key], 1, true))->toBe(3);
+
+    $nil = "redis.call('INCR', KEYS[1]); return false";
+    $redisFixtureRedisClient->script('LOAD', $nil);
+    $redisFixtureRedisClient->evalSha(str_repeat('0', 40), [], 0);
+
+    expect(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $nil, [$key], 1, true))->toBeFalse()
+        ->and($redisFixtureRedisClient->get($key))->toBe('4');
+
+    $failure = "redis.call('INCR', KEYS[1]); return redis.error_reply('ERR fixture failure')";
+    $redisFixtureRedisClient->script('LOAD', $failure);
+    expect(RedisValueGuard::evaluateScript($redisFixtureRedisClient, $failure, [$key], 1, true))->toBeFalse()
+        ->and($redisFixtureRedisClient->get($key))->toBe('5');
+});
+
+test('standalone Redis can use native script caching for signed atomic operations', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('cached-scripts', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        failOpen: false,
+        redisScriptCache: true,
+    ));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Redis atomic capability.');
+
+    expect($atomic->setIfAbsent('entry', 'old'))->toBeTrue()
+        ->and($atomic->compareAndSet('entry', 'old', null, 30))->toBeTrue()
+        ->and($cache->getMultiple(['absent', 'entry'], 'missing'))->toBe(['absent' => 'missing', 'entry' => null])
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBeNull()
+        ->and($atomic->getAndDelete('entry', 'missing'))->toBe('missing');
+});
+
+test('strict signed Redis state distinguishes rejected records from absence without consuming them', function () use (&$redisFixtureRedisClient): void {
+    $plain = Cache::redis('secure-state', client: $redisFixtureRedisClient);
+    $strict = Cache::redis('secure-state', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        failOpen: false,
+    ));
+    $atomic = $strict->atomic() ?? throw new RuntimeException('Expected Redis atomic capability.');
+
+    expect($plain->set('unsigned', 'legacy'))->toBeTrue()
+        ->and($strict->get('absent', 'missing'))->toBe('missing')
+        ->and($strict->getMultiple(['absent'], 'missing'))->toBe(['absent' => 'missing'])
+        ->and(fn(): mixed => $strict->get('unsigned'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['absent', 'unsigned']))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $atomic->getAndDelete('unsigned'))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('unsigned', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->compareAndSet('unsigned', 'legacy', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and($plain->get('unsigned'))->toBe('legacy');
+
+    $redisFixtureRedisClient->lPush('secure-state:d:other-type', 'fixture');
+    expect(fn(): mixed => $strict->get('other-type'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['absent', 'other-type']))->toThrow(CacheBackendException::class)
+        ->and($strict->set('signed-null', null))->toBeTrue()
+        ->and($atomic->getAndDelete('signed-null', 'missing'))->toBeNull()
+        ->and($atomic->getAndDelete('absent', 'missing'))->toBe('missing');
+});
+
+test('strict signed Redis consumption respects replacements and tag changes during decoding', function () use (&$redisFixtureRedisClient): void {
+    $cache = Cache::redis('secure-race', client: $redisFixtureRedisClient, options: new CacheOptions(
+        integrityKey: random_bytes(32),
+        allowObjects: true,
+        failOpen: false,
+    ));
+    $atomic = $cache->atomic() ?? throw new RuntimeException('Expected Redis atomic capability.');
+    $value = [new PausingArrayCacheValue(pauseOnRead: true)];
+    expect($cache->set('replacement', $value))->toBeTrue()
+        ->and($cache->setTagged('tagged', $value, ['group']))->toBeTrue();
+
+    $consume = new Fiber(fn(): mixed => $atomic->getAndDelete('replacement', 'missing'));
+    $consume->start();
+    expect($consume->isSuspended())->toBeTrue()
+        ->and($cache->set('replacement', 'latest'))->toBeTrue()
+        ->and(fn(): mixed => $consume->resume())->toThrow(CacheBackendException::class)
+        ->and($cache->get('replacement'))->toBe('latest');
+
+    $tagged = new Fiber(fn(): mixed => $atomic->getAndDelete('tagged', 'missing'));
+    $tagged->start();
+    expect($tagged->isSuspended())->toBeTrue()
+        ->and($cache->invalidateTag('group'))->toBeTrue();
+    $tagged->resume();
+    expect($tagged->getReturn())->toBe('missing');
 });

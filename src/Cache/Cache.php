@@ -14,7 +14,6 @@ use Infocyph\CacheLayer\Cache\Lock\MemcachedLockProvider;
 use Infocyph\CacheLayer\Cache\Lock\PdoLockProvider;
 use Infocyph\CacheLayer\Cache\Lock\RedisLockProvider;
 use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsCollectorInterface;
-use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsSnapshot;
 use Infocyph\CacheLayer\Cache\Metrics\InMemoryCacheMetricsCollector;
 use Infocyph\CacheLayer\Cache\Tiering\TieredPoolFactory;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
@@ -26,11 +25,8 @@ use Throwable;
 
 final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProviderInterface
 {
-    private const float LOCK_LEASE_SECONDS = 30.0;
-
-    private const float LOCK_WAIT_SECONDS = 5.0;
-
-    private const int TTL_JITTER_PERCENT = 8;
+    use CacheBackendOperations;
+    use ResolvesCacheValues;
 
     private readonly bool $authoritative;
 
@@ -51,14 +47,16 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function __construct(
         private readonly InternalCachePoolInterface $adapter,
         ?LockProviderInterface $lockProvider = null,
-        private CacheMetricsCollectorInterface $metrics = new InMemoryCacheMetricsCollector(),
+        private ?CacheMetricsCollectorInterface $metrics = new InMemoryCacheMetricsCollector(),
         ?CacheOptions $options = null,
         private readonly string $namespace = 'default',
     ) {
         CacheInput::namespace($namespace);
         $this->authoritative = match (true) {
             $adapter instanceof \Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter => $adapter->isAuthoritative(),
+            $adapter instanceof Adapter\ArrayCacheAdapter => $adapter->supportsAtomicCache(),
             $adapter instanceof Adapter\TieredCacheAdapter,
+            $adapter instanceof Adapter\WeakMapCacheAdapter,
             $adapter instanceof Adapter\NullCacheAdapter => false,
             default => true,
         };
@@ -130,10 +128,17 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      * @throws CacheInvalidArgumentException
      * @throws \LogicException
      */
-    public static function memory(string $namespace = 'default', ?CacheOptions $options = null): self
-    {
+    public static function memory(
+        string $namespace = 'default',
+        ?CacheOptions $options = null,
+        ?int $maxEntries = null,
+        ?int $maxRetainedBytes = null,
+        ?int $maxTagGenerations = null,
+        bool $nativeScalarReads = false,
+        bool $lru = false,
+    ): self {
         return new self(
-            new Adapter\ArrayCacheAdapter($namespace),
+            new Adapter\ArrayCacheAdapter($namespace, $maxEntries, $maxRetainedBytes, $maxTagGenerations, $nativeScalarReads, $lru),
             new FileLockProvider(),
             options: $options,
             namespace: $namespace,
@@ -168,7 +173,12 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
                     'mongodb/mongodb is required unless a collection/client is provided.',
                 );
             }
-            $client = Adapter\MongoDbClientFactory::create($uri);
+
+            try {
+                $client = new Client($uri);
+            } catch (Throwable) {
+                throw new CacheInvalidArgumentException('Unable to create MongoDB client from the configured URI.');
+            }
         }
 
         return new self(
@@ -349,6 +359,8 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
     /**
      * @param list<InternalCachePoolInterface|array<string, mixed>> $tiers
+     * @param array<array-key, mixed> $upperTierTtlSeconds
+     * @param (callable(string): bool)|null $promoteKey
      * @throws CacheInvalidArgumentException
      * @throws \InvalidArgumentException
      * @throws \LogicException
@@ -360,11 +372,25 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         ?CacheOptions $options = null,
         string $namespace = 'tiered',
         bool $authoritativeOnly = false,
+        array $upperTierTtlSeconds = [],
+        bool $promoteOnRead = true,
+        ?callable $promoteKey = null,
+        bool $sharedRecovery = false,
     ): self {
         $metrics = new InMemoryCacheMetricsCollector();
+        $activeTiers = $authoritativeOnly ? array_slice($tiers, -1, 1, true) : $tiers;
 
         return new self(
-            new Adapter\TieredCacheAdapter(TieredPoolFactory::fromArray($tiers), $writeToL1, $metrics, $authoritativeOnly),
+            new Adapter\TieredCacheAdapter(
+                TieredPoolFactory::fromArray($activeTiers),
+                $writeToL1,
+                $metrics,
+                $authoritativeOnly,
+                $upperTierTtlSeconds,
+                $promoteOnRead,
+                $promoteKey === null ? null : $promoteKey(...),
+                $sharedRecovery,
+            ),
             metrics: $metrics,
             options: $options,
             namespace: $namespace,
@@ -397,10 +423,15 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      * @throws CacheInvalidArgumentException
      * @throws \LogicException
      */
-    public static function weakMap(string $namespace = 'default', ?CacheOptions $options = null): self
-    {
+    public static function weakMap(
+        string $namespace = 'default',
+        ?CacheOptions $options = null,
+        ?int $maxEntries = null,
+        ?int $maxRetainedBytes = null,
+        ?int $maxTagGenerations = null,
+    ): self {
         return new self(
-            new Adapter\WeakMapCacheAdapter($namespace),
+            new Adapter\WeakMapCacheAdapter($namespace, $maxEntries, $maxRetainedBytes, $maxTagGenerations),
             new FileLockProvider(),
             options: $options,
             namespace: $namespace,
@@ -413,6 +444,16 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         return $this->atomicCapability ??= AtomicCache::fromAdapter($this->adapter, $this->options, $this->metrics);
     }
 
+    /**
+     * Value exchange is qualified on standalone Redis and Valkey pools.
+     */
+    public function atomicExchange(): ?AtomicCacheExchange
+    {
+        return $this->adapter instanceof Adapter\RedisCacheAdapter
+            ? new AtomicCacheExchange($this->adapter, $this->options, $this->metrics)
+            : null;
+    }
+
     #[\Override]
     public function authenticationStateLock(): ?LockProviderInterface
     {
@@ -423,12 +464,28 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
+     * Serve subsequent disposable tiered reads from the final pool.
+     * @throws \LogicException
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     * @throws \RuntimeException
+     */
+    public function bypassUpperTierReads(): void
+    {
+        if (!$this->adapter instanceof Adapter\TieredCacheAdapter) {
+            throw new \LogicException('Upper-tier bypass requires a tiered cache.');
+        }
+
+        $this->adapter->bypassUpperTierReads();
+    }
+
+    /**
      * @throws CacheBackendException
      */
     #[\Override]
     public function clear(): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->clear());
+        return $this->backendBool(fn(): bool => $this->adapter->clear(), 'clear');
     }
 
     /**
@@ -437,7 +494,45 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function commit(): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->commit());
+        return $this->backendBool(fn(): bool => $this->adapter->commit(), 'commit');
+    }
+
+    /**
+     * Describe the effective adapter and lock scopes without probing the backend.
+     * @return array{
+     *     atomic: array{adapter: class-string, scope: string}|null,
+     *     lock: array{provider: class-string, effectiveProvider: class-string, scope: string, expiringLease: bool|null}
+     * }
+     */
+    public function coordinationCapabilities(): array
+    {
+        $this->atomic();
+        $provider = $this->lockProvider;
+        $effective = $provider;
+        while ($effective instanceof PdoLockProvider) {
+            $fallback = $effective->effectiveLockProvider();
+            if ($fallback === $effective) {
+                break;
+            }
+            $effective = $fallback;
+        }
+        [$scope, $expiring] = match ($effective::class) {
+            FileLockProvider::class => ['filesystem', false],
+            PdoLockProvider::class => ['pdo-session', false],
+            RedisLockProvider::class => ['redis-primary-key', true],
+            MemcachedLockProvider::class => ['memcached-key', true],
+            default => ['provider-defined', null],
+        };
+
+        return [
+            'atomic' => $this->atomicCapability?->describeAuthority(),
+            'lock' => [
+                'provider' => $provider::class,
+                'effectiveProvider' => $effective::class,
+                'scope' => $scope,
+                'expiringLease' => $expiring,
+            ],
+        ];
     }
 
     /**
@@ -448,7 +543,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function delete(string $key): bool
     {
         CacheInput::key($key);
-        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItem($key));
+        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItem($key), 'delete');
         $this->metric('delete');
 
         return $deleted;
@@ -471,12 +566,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function deleteItems(array $keys): bool
     {
-        $keys = CacheInput::keys($keys);
-        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys));
-        $this->metric('delete_batch');
-        $this->metric('delete_batch_keys', count($keys));
-
-        return $deleted;
+        return $this->deleteKeys(CacheInput::keys($keys, $this->options->maxBatchKeys));
     }
 
     /**
@@ -486,13 +576,19 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function deleteMultiple(iterable $keys): bool
     {
-        return $this->deleteItems(CacheInput::materializeKeys($keys));
+        return $this->deleteKeys(CacheInput::keys($keys, $this->options->maxBatchKeys, checkTypesFirst: true));
     }
 
     #[\Override]
     public function exportMetrics(): array
     {
-        $snapshot = $this->readableMetricsSnapshot($this->metrics->export());
+        $counters = $this->metrics?->export() ?? [];
+        if ($this->metrics !== null && $this->options->detailedMetrics
+            && ($this->adapter instanceof Adapter\ArrayCacheAdapter || $this->adapter instanceof Adapter\WeakMapCacheAdapter)) {
+            $adapterClass = $this->adapter::class;
+            $counters[$adapterClass] = $this->adapter->capacityMetrics() + ($counters[$adapterClass] ?? []);
+        }
+        $snapshot = $this->readableMetricsSnapshot($counters);
         if ($this->metricsExportHook !== null) {
             ($this->metricsExportHook)($snapshot);
         }
@@ -527,10 +623,15 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function getItem(string $key): CacheItemInterface
     {
         CacheInput::key($key);
-        $item = $this->backend(
-            fn(): CacheItemInterface => $this->adapter->getItem($key),
-            $this->miss($key),
-        );
+
+        try {
+            $item = $this->options->detailedMetrics && $this->metrics !== null
+                ? $this->timeBackendCall(fn(): CacheItemInterface => $this->adapter->getItem($key), 'read')
+                : $this->adapter->getItem($key);
+        } catch (Throwable $failure) {
+            $this->reportBackendFailure($failure);
+            $item = $this->miss($key);
+        }
 
         return $this->validateTagSnapshot($item);
     }
@@ -543,31 +644,9 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function getItems(array $keys = []): iterable
     {
-        $keys = CacheInput::keys($keys);
-        if ($keys === []) {
-            return [];
-        }
+        $keys = CacheInput::keys($keys, $this->options->maxBatchKeys);
 
-        $fetched = $this->backend(fn(): array => $this->fetchItems($keys), []);
-        $byIdentity = [];
-        foreach ($fetched as $item) {
-            $byIdentity["key:\0" . $item->getKey()] = $item;
-        }
-        $items = [];
-        foreach ($keys as $key) {
-            $items[$key] = $byIdentity["key:\0" . $key] ?? $this->miss($key);
-        }
-        $items = $this->validateTagSnapshots($items);
-        $hits = 0;
-        foreach ($items as $item) {
-            $hits += $item->isHit() ? 1 : 0;
-        }
-        $this->metric('get_batch');
-        $this->metric('get_batch_keys', count($keys));
-        $this->metric('get_batch_hits', $hits);
-        $this->metric('get_batch_misses', count($keys) - $hits);
-
-        return CacheBatchResults::items($keys, $items);
+        return CacheBatchResults::items($keys, $this->fetchItems($keys));
     }
 
     /**
@@ -577,9 +656,9 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function getMultiple(iterable $keys, mixed $default = null): iterable
     {
-        $keys = CacheInput::materializeKeys($keys);
+        $keys = CacheInput::keys($keys, $this->options->maxBatchKeys, checkTypesFirst: true);
 
-        return CacheBatchResults::values($keys, $this->getItems($keys), $default);
+        return CacheBatchResults::values($keys, $this->fetchItems($keys), $default);
     }
 
     /**
@@ -626,7 +705,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function invalidateTags(array $tags): bool
     {
         $tags = CacheInput::tags($tags);
-        $invalidated = $this->backendBool(fn(): bool => $this->adapter->rotateTagGenerations($tags));
+        $invalidated = $this->backendBool(fn(): bool => $this->adapter->rotateTagGenerations($tags), 'invalidate_tags');
         $this->metric(count($tags) === 1 ? 'tag_invalidate' : 'tag_invalidate_batch');
 
         return $invalidated;
@@ -687,86 +766,17 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
-     * @param callable(): mixed $resolver
-     * @throws CacheInvalidArgumentException
-     * @throws \Psr\Cache\InvalidArgumentException
+     * Discard the upper-tier contents and restore normal reads after recovery.
+     * @throws \LogicException
      * @throws CacheBackendException
-     * @throws \Psr\SimpleCache\InvalidArgumentException
      */
-    #[\Override]
-    public function remember(
-        string $key,
-        callable $resolver,
-        mixed $ttl = null,
-        array $tags = [],
-    ): mixed {
-        CacheInput::key($key);
-        $tags = CacheInput::tags($tags);
-        $ttl = CacheInput::ttl($ttl);
-
-        $item = $this->getItem($key);
-        if ($item->isHit()) {
-            $this->metric('remember_hit');
-
-            return $item->get();
+    public function reconcileUpperTiers(): bool
+    {
+        if (!$this->adapter instanceof Adapter\TieredCacheAdapter) {
+            throw new \LogicException('Upper-tier recovery requires a tiered cache.');
         }
-        $this->metric('remember_miss');
 
-        $lock = $this->backend(
-            fn() => $this->lockProvider->acquire(
-                $this->stampedeLockKey($key),
-                self::LOCK_WAIT_SECONDS,
-                self::LOCK_LEASE_SECONDS,
-            ),
-            null,
-        );
-        if ($lock === null) {
-            $this->metric('lock_timeout');
-            $item = $this->getItem($key);
-            if ($item->isHit()) {
-                $this->metric('remember_hit');
-
-                return $item->get();
-            }
-
-            $generations = $this->captureTagGenerations($tags);
-            $this->metric('remember_unlocked_compute');
-            $value = $resolver();
-            $this->storeRemembered($key, $value, $ttl, $generations, $tags !== []);
-
-            return $value;
-        }
-        $this->metric('lock_acquired');
-
-        try {
-            $item = $this->getItem($key);
-            if ($item->isHit()) {
-                $this->metric('remember_hit');
-
-                return $item->get();
-            }
-
-            $generations = $this->captureTagGenerations($tags);
-            $value = $resolver();
-            if (!$this->backend(
-                fn(): bool => $this->lockProvider->refresh($lock, self::LOCK_LEASE_SECONDS),
-                false,
-            )) {
-                $this->metric('lock_refresh_failure');
-                $this->metric('remember_discarded_after_lock_loss');
-
-                return $value;
-            }
-            $this->storeRemembered($key, $value, $ttl, $generations, $tags !== []);
-
-            return $value;
-        } finally {
-            $this->backend(function () use ($lock): bool {
-                $this->lockProvider->release($lock);
-
-                return true;
-            }, false);
-        }
+        return $this->backendBool($this->adapter->reconcileUpperTiers(...), 'reconcile_upper_tiers');
     }
 
     /**
@@ -775,7 +785,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function save(CacheItemInterface $item): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->save($item));
+        return $this->backendBool(fn(): bool => $this->adapter->save($item), 'write');
     }
 
     /**
@@ -784,7 +794,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function saveDeferred(CacheItemInterface $item): bool
     {
-        return $this->backendBool(fn(): bool => $this->adapter->saveDeferred($item));
+        return $this->backendBool(fn(): bool => $this->adapter->saveDeferred($item), 'queue_write');
     }
 
     /**
@@ -818,7 +828,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     #[\Override]
-    public function setMetricsCollector(CacheMetricsCollectorInterface $metrics): self
+    public function setMetricsCollector(?CacheMetricsCollectorInterface $metrics): self
     {
         $this->metrics = $metrics;
         $this->atomicCapability?->setMetricsCollector($metrics);
@@ -844,7 +854,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function setMultiple(iterable $values, mixed $ttl = null): bool
     {
         $normalized = [];
-        foreach ($values as $key => $value) {
+        foreach (CacheInput::boundedBatch($values, $this->options->maxBatchKeys) as $key => $value) {
             if (!is_string($key) && !is_int($key)) {
                 throw new CacheInvalidArgumentException('Bulk cache keys must be strings or integers.');
             }
@@ -861,7 +871,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         foreach ($normalized as [$key, $value]) {
             $items["key:\0" . $key] = $this->adapter->createItem($key)->set($value)->expiresAfter($ttlSeconds);
         }
-        $saved = $this->backendBool(fn(): bool => $this->adapter->saveItems($items));
+        $saved = $this->backendBool(fn(): bool => $this->adapter->saveItems($items), 'write_batch');
         $this->metric('set_batch');
         $this->metric('set_batch_keys', count($items));
 
@@ -930,25 +940,28 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     }
 
     /**
+     * Share a bounded read memo within one host-owned request or job.
      * @template T
-     * @param callable(): T $operation
-     * @param T $fallback
+     * @param callable(self): T $request
      * @return T
-     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     * @throws \InvalidArgumentException
+     * @throws \LogicException
      */
-    private function backend(callable $operation, mixed $fallback): mixed
+    public function withRequestMemo(callable $request, int $maxEntries = 128, int $maxRetainedBytes = 1_048_576): mixed
     {
-        try {
-            return $operation();
-        } catch (Throwable $failure) {
-            $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
+        $memo = new Adapter\ArrayCacheAdapter('request-memo', $maxEntries, $maxRetainedBytes);
+        $adapter = new Adapter\TieredCacheAdapter(
+            [$memo, $this->adapter],
+            writeToL1: false,
+            metrics: $this->metrics ?? new InMemoryCacheMetricsCollector(),
+        );
+        $scoped = new self($adapter, $this->lockProvider, $this->metrics, $this->options, $this->namespace);
 
-            return $fallback;
+        try {
+            return $request($scoped);
+        } finally {
+            $adapter->releaseRequestMemo();
         }
     }
 
@@ -956,25 +969,14 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      * @param callable(): bool $operation
      * @throws CacheBackendException
      */
-    private function backendBool(callable $operation): bool
+    private function backendBool(callable $operation, string $name): bool
     {
-        try {
-            $result = $operation();
-            if (!$result) {
-                $this->metric('backend_failure');
-            }
-
-            return $result;
-        } catch (Throwable $failure) {
+        $result = $this->backend($operation, null, $name);
+        if ($result === false) {
             $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
-
-            return false;
         }
+
+        return $result === true;
     }
 
     /**
@@ -991,6 +993,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         $stored = $this->backend(
             fn(): array => $this->adapter->getTagGenerations($tags),
             null,
+            'tag_generations',
         );
         if (!is_array($stored)) {
             return null;
@@ -998,11 +1001,11 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
         $generations = [];
         foreach ($tags as $tag) {
-            $generation = $stored[$tag] ?? null;
-            if (!is_string($generation) || strlen($generation) !== 32 || !ctype_xdigit($generation)) {
+            $generation = CacheInput::normalizeGeneration($stored[$tag] ?? null);
+            if ($generation === null) {
                 return null;
             }
-            $generations[$tag] = strtolower($generation);
+            $generations[$tag] = $generation;
         }
 
         return $generations;
@@ -1010,33 +1013,68 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
     /**
      * @param list<string> $keys
-     * @return list<CacheItemInterface>
-     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws CacheBackendException
+     */
+    private function deleteKeys(array $keys): bool
+    {
+        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys), 'delete_batch');
+        $this->metric('delete_batch');
+        $this->metric('delete_batch_keys', count($keys));
+
+        return $deleted;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<int|string, CacheItemInterface>
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
      */
     private function fetchItems(array $keys): array
     {
-        $items = $this->adapter->getItems($keys);
-
-        return array_values(is_array($items) ? $items : iterator_to_array($items));
-    }
-
-    private function jitteredTtl(?int $ttl): ?int
-    {
-        if ($ttl === null || $ttl <= 1) {
-            return $ttl;
+        if ($keys === []) {
+            return [];
         }
 
-        $maximumJitter = intdiv($ttl, 100) * self::TTL_JITTER_PERCENT
-            + intdiv(($ttl % 100) * self::TTL_JITTER_PERCENT, 100);
+        $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), [], 'read_batch');
+        $byKey = [];
+        foreach ($fetched as $item) {
+            $byKey[$item->getKey()] = $item;
+        }
+        $items = [];
+        foreach ($keys as $key) {
+            $items[$key] = $byKey[$key] ?? $this->miss($key);
+        }
+        $items = $this->validateTagSnapshots($items);
+        if ($this->metrics !== null) {
+            $hits = 0;
+            foreach ($items as $item) {
+                $hits += $item->isHit() ? 1 : 0;
+            }
+            $this->metric('get_batch');
+            $this->metric('get_batch_keys', count($keys));
+            $this->metric('get_batch_hits', $hits);
+            $this->metric('get_batch_misses', count($keys) - $hits);
+        }
 
-        return max(1, $ttl - random_int(0, max(1, $maximumJitter)));
+        return $items;
     }
 
-    private function metric(string $name, int $amount = 1): void
+    /**
+     * @param array<int|string, string> $tags
+     * @return array<int|string, string>
+     * @throws CacheBackendException
+     */
+    private function fetchTagGenerations(array $tags): array
     {
-        if ($amount > 0) {
-            $this->metrics->increment($this->adapter::class, $name, $amount);
-        }
+        $generations = $this->backend(
+            fn(): array => $this->adapter->getTagGenerations(array_map(strval(...), array_keys($tags))),
+            [],
+            'tag_generations',
+        );
+        $this->metric('tag_generation_fetch_batch');
+
+        return $generations;
     }
 
     private function miss(string $key): CacheItemInterface
@@ -1050,7 +1088,16 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function readableMetricsSnapshot(array $snapshot): array
     {
-        return CacheMetricsSnapshot::readable($snapshot);
+        $readable = [];
+        foreach ($snapshot as $adapterClass => $counters) {
+            $separator = strrpos($adapterClass, '\\');
+            $short = $separator === false ? $adapterClass : substr($adapterClass, $separator + 1);
+            $short = preg_replace('/CacheAdapter$/', '', $short) ?? $short;
+            $name = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $short) ?? $short);
+            $readable[$name] = $counters;
+        }
+
+        return $readable;
     }
 
     /**
@@ -1087,54 +1134,6 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         return $saved;
     }
 
-    private function stampedeLockKey(string $key): string
-    {
-        return 'cachelayer:remember:' . hash('xxh128', $this->namespace . "\0" . $key);
-    }
-
-    /**
-     * @param array<int|string, string>|null $generations
-     * @throws \Psr\SimpleCache\InvalidArgumentException
-     * @throws CacheBackendException
-     */
-    private function storeRemembered(
-        string $key,
-        mixed $value,
-        ?int $ttl,
-        ?array $generations,
-        bool $tagged,
-    ): void {
-        if ($generations !== null && $this->tagGenerationsUnchanged($generations)) {
-            $this->storeResolved($key, $value, $ttl, $generations);
-
-            return;
-        }
-        if ($tagged) {
-            $this->metric('remember_discarded_after_tag_change');
-        }
-    }
-
-    /**
-     * @param array<int|string, string> $generations
-     * @throws \Psr\SimpleCache\InvalidArgumentException
-     * @throws CacheBackendException
-     */
-    private function storeResolved(string $key, mixed $value, ?int $ttl, array $generations): void
-    {
-        if ($ttl !== null && $ttl <= 0) {
-            $this->delete($key);
-
-            return;
-        }
-        $ttlSeconds = $this->jitteredTtl($ttl);
-        if ($generations === []) {
-            $this->set($key, $value, $ttlSeconds);
-
-            return;
-        }
-        $this->setTaggedWithGenerations($key, $value, $generations, $ttlSeconds);
-    }
-
     /**
      * @param array<int|string, string> $expected
      * @throws CacheBackendException
@@ -1158,26 +1157,17 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function validateTagSnapshot(CacheItemInterface $item): CacheItemInterface
     {
-        if (!$item instanceof CacheItem || !$item->isHit() || $item->getTagGenerations() === []) {
+        if (!$item instanceof CacheItem || !$item->isHit()) {
             return $item;
         }
-        $tags = array_map(
-            static fn(int|string $tag): string => (string) $tag,
-            array_keys($item->getTagGenerations()),
-        );
-        $generations = $this->backend(
-            fn(): array => $this->adapter->getTagGenerations($tags),
-            null,
-        );
-        $this->metric('tag_generation_fetch_batch');
-        if (!is_array($generations)) {
-            return $this->miss($item->getKey());
-        }
-        if (CacheTagSnapshots::isCurrent($item, $generations)) {
+        $snapshot = $item->getTagGenerations();
+        if ($snapshot === []) {
             return $item;
         }
 
-        return $this->miss($item->getKey());
+        return CacheBatchResults::tagSnapshotMatches($snapshot, $this->fetchTagGenerations($snapshot))
+            ? $item
+            : $this->miss($item->getKey());
     }
 
     /**
@@ -1187,21 +1177,11 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
      */
     private function validateTagSnapshots(array $items): array
     {
-        $tags = CacheTagSnapshots::collectTags($items);
+        $tags = CacheBatchResults::collectTagSnapshots($items);
         if ($tags === []) {
             return $items;
         }
 
-        $generations = $this->backend(
-            fn(): array => $this->adapter->getTagGenerations($tags),
-            null,
-        );
-        $this->metric('tag_generation_fetch_batch');
-        if (!is_array($generations)) {
-            return CacheTagSnapshots::missTagged($items, $this->miss(...));
-        }
-        $validated = CacheTagSnapshots::rejectStale($items, $generations, $this->miss(...));
-
-        return $validated['items'];
+        return CacheBatchResults::rejectStale($items, $this->fetchTagGenerations($tags), $this->miss(...));
     }
 }

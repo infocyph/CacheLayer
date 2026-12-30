@@ -48,6 +48,43 @@ test('sqlite set()/get()', function () use (&$sqliteFixtureCache): void {
         ->and($sqliteFixtureCache->get('foo'))->toBe('bar');
 });
 
+test('cold PDO tags use bounded inserts and keep the winning generation', function (): void {
+    $pdo = new class('sqlite::memory:') extends PDO {
+        public int $tagInsertCount = 0;
+
+        /** @param array<int, mixed> $options */
+        #[\Override]
+        public function prepare(string $query, array $options = []): \PDOStatement|false
+        {
+            if (str_ends_with($query, 'DO NOTHING')) {
+                ++$this->tagInsertCount;
+            }
+
+            return parent::prepare($query, $options);
+        }
+    };
+    $cache = Cache::pdo('pdo-tag-batch', pdo: $pdo, options: new CacheOptions(failOpen: false));
+    $pdo->exec(<<<'SQL'
+        CREATE TRIGGER fixture_tag_insert BEFORE INSERT ON cachelayer_entries
+        WHEN NEW.kind = 'tag' AND NEW.cache_key = 'tag.0'
+        BEGIN
+            INSERT INTO cachelayer_entries (namespace, kind, cache_key, payload, expires)
+            VALUES (NEW.namespace, 'tag', 'tag.1', 'abababababababababababababababab', NULL);
+        END
+        SQL);
+    $tags = array_map(static fn(int $index): string => 'tag.' . $index, range(0, 400));
+
+    expect($cache->setTagged('first', 'cold', $tags))->toBeTrue()
+        ->and($pdo->tagInsertCount)->toBe(3)
+        ->and(\Infocyph\CacheLayer\Tests\Support\CacheFixture::item($cache, 'first')->getTagGenerations()['tag.1'] ?? null)
+        ->toBe('abababababababababababababababab')
+        ->and($cache->setTagged('second', 'warm', $tags))->toBeTrue()
+        ->and($pdo->tagInsertCount)->toBe(3)
+        ->and($cache->getMultiple(['second', 'first']))->toBe(['second' => 'warm', 'first' => 'cold'])
+        ->and($cache->invalidateTag('tag.400'))->toBeTrue()
+        ->and($cache->getMultiple(['second', 'first']))->toBe(['second' => null, 'first' => null]);
+});
+
 /* ─── PSR-16 get($key, $default) ───────────────────────────────── */
 test('get returns default when key missing (sqlite)', function () use (&$sqliteFixtureCache): void {
     expect($sqliteFixtureCache->get('none', 'dflt'))->toBe('dflt');

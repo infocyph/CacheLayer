@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
 use Infocyph\CacheLayer\Cache\CacheRecord;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use PDO;
 use PDOException;
 use Psr\Cache\CacheItemInterface;
@@ -33,18 +34,18 @@ trait PdoAtomicOperations
 
         return $this->atomicTransaction(function () use ($key, $expected, $replacement, $expiration): bool {
             $row = $this->atomicFetchRow($key);
-            $record = $row === null ? null : $this->atomicRecordFromRow($key, $row);
+            $record = $row === null ? null : $this->recordFromRow($key, $row);
             if (!$record instanceof CacheRecord
                 || !$this->atomicRecordTagsAreCurrent($record)
                 || $record->value !== $expected) {
                 return false;
             }
 
-            return $this->atomicUpdateExisting(
-                $key,
-                $this->encodeItem($replacement, $expiration['expiresAt']),
-                $expiration['expiresAt'],
-            );
+            $payload = $this->encodeItem($replacement, $expiration['expiresAt']);
+
+            return !CachePayloadCodec::isExpired($expiration['expiresAt'])
+                && $this->atomicObservationStillMatches($key, $row, $record)
+                && $this->atomicUpdateExisting($key, $payload, $expiration['expiresAt']);
         });
     }
 
@@ -67,7 +68,10 @@ trait PdoAtomicOperations
                 return $this->genericMiss($key);
             }
 
-            $record = $this->atomicRecordFromRow($key, $row);
+            $record = $this->recordFromRow($key, $row);
+            if (!$this->atomicObservationStillMatches($key, $row)) {
+                return $this->genericMiss($key);
+            }
             if (!$this->deleteItem($key)) {
                 throw new RuntimeException('Atomic PDO cache deletion failed.');
             }
@@ -96,17 +100,18 @@ trait PdoAtomicOperations
         return $this->atomicTransaction(function () use ($item, $expiration): bool {
             $key = $item->getKey();
             $row = $this->atomicFetchRow($key);
-            $record = $row === null ? null : $this->atomicRecordFromRow($key, $row);
+            $record = $row === null ? null : $this->recordFromRow($key, $row);
             if ($record instanceof CacheRecord && $this->atomicRecordTagsAreCurrent($record)) {
                 return false;
             }
 
             $payload = $this->encodeItem($item, $expiration['expiresAt']);
-            if ($row !== null) {
-                return $this->atomicUpdateExisting($key, $payload, $expiration['expiresAt']);
-            }
 
-            return $this->atomicInsertIfMissing($key, $payload, $expiration['expiresAt']);
+            return !CachePayloadCodec::isExpired($expiration['expiresAt'])
+                && $this->atomicObservationStillMatches($key, $row)
+                && ($row === null
+                    ? $this->atomicInsertIfMissing($key, $payload, $expiration['expiresAt'])
+                    : $this->atomicUpdateExisting($key, $payload, $expiration['expiresAt']));
         });
     }
 
@@ -115,7 +120,10 @@ trait PdoAtomicOperations
         return in_array($this->driver, ['sqlite', 'pgsql', 'mysql', 'mariadb'], true);
     }
 
-    /** @return array{payload:string, expires:int|null}|null */
+    /**
+     * @return array{payload:string, expires:int|null}|null
+     * @throws CacheBackendException
+     */
     private function atomicFetchRow(string $key): ?array
     {
         $suffix = in_array($this->driver, ['pgsql', 'mysql', 'mariadb'], true) ? ' FOR UPDATE' : '';
@@ -129,11 +137,8 @@ trait PdoAtomicOperations
             return null;
         }
 
-        $payload = $row['payload'] ?? null;
-        if (is_resource($payload)) {
-            $payload = stream_get_contents($payload);
-        }
-        if (!is_string($payload)) {
+        $payload = $this->readPayload($row['payload'] ?? null, $this->options()->maxPayloadBytes);
+        if ($payload === null) {
             return null;
         }
 
@@ -181,18 +186,29 @@ trait PdoAtomicOperations
         return $statement->rowCount() === 1;
     }
 
-    /** @param array{payload:string, expires:int|null} $row */
-    private function atomicRecordFromRow(string $key, array $row): ?CacheRecord
+    /**
+     * @param array{payload:string, expires:int|null}|null $observed
+     * @throws CacheBackendException
+     */
+    private function atomicObservationStillMatches(string $key, ?array $observed, ?CacheRecord $liveRecord = null): bool
     {
-        if (CachePayloadCodec::isExpired($row['expires'])) {
-            return null;
+        $options = $this->options();
+        if (!$options->allowObjects && !$options->allowClosures) {
+            return true;
         }
 
-        $record = $this->decodeRecordFromBlob($row['payload'], $key);
+        // A serialization callback may write through the PDO connection holding this transaction.
+        $current = $this->atomicFetchRow($key);
+        if ($current === null || $observed === null) {
+            return $current === $observed;
+        }
 
-        return $record instanceof CacheRecord ? $record : null;
+        return $current['expires'] === $observed['expires'] && hash_equals($observed['payload'], $current['payload'])
+            && ($liveRecord === null || (!CachePayloadCodec::isExpired($current['expires'])
+                && !CachePayloadCodec::isExpired($liveRecord->expiresAt) && $this->atomicRecordTagsAreCurrent($liveRecord)));
     }
 
+    /** @throws CacheBackendException */
     private function atomicRecordTagsAreCurrent(CacheRecord $record): bool
     {
         if ($record->tags === []) {
@@ -308,6 +324,19 @@ trait PdoAtomicOperations
             'sqlite' => in_array($failure->errorInfo[1] ?? null, [5, '5', 261, '261', 517, '517', 773, '773'], true),
             default => false,
         };
+    }
+
+    /**
+     * @param array{payload:string, expires:int|null} $row
+     * @throws CacheBackendException
+     */
+    private function recordFromRow(string $key, array $row): ?CacheRecord
+    {
+        if (CachePayloadCodec::isExpired($row['expires'])) {
+            return null;
+        }
+
+        return $this->decodeStateRecord($row['payload'], $key);
     }
 
     private function rollbackAtomicTransaction(bool $sqlite): bool

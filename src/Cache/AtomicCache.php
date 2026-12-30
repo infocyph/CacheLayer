@@ -11,22 +11,25 @@ use Infocyph\CacheLayer\Cache\Adapter\ConditionalAtomicCachePoolInterface;
 use Infocyph\CacheLayer\Cache\Adapter\InternalCachePoolInterface;
 use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsCollectorInterface;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
+use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Psr\Cache\CacheItemInterface;
-use Throwable;
 
 /** @internal Exposed through AtomicCacheProviderInterface::atomic(). */
 final class AtomicCache implements AtomicCacheInterface
 {
+    use CacheBackendOperations;
+
     public function __construct(
         private readonly AtomicCachePoolInterface $adapter,
         private readonly CacheOptions $options,
-        private CacheMetricsCollectorInterface $metrics,
+        private ?CacheMetricsCollectorInterface $metrics,
     ) {}
 
     public static function fromAdapter(
         InternalCachePoolInterface $adapter,
         CacheOptions $options,
-        CacheMetricsCollectorInterface $metrics,
+        ?CacheMetricsCollectorInterface $metrics,
     ): ?self {
         if (!$adapter instanceof AtomicCachePoolInterface) {
             return null;
@@ -62,10 +65,42 @@ final class AtomicCache implements AtomicCacheInterface
         $stored = $this->backend(
             fn(): bool => $this->adapter->atomicCompareAndSet($key, $expected, $item),
             false,
+            'atomic_compare_and_set',
         );
         $this->metric($stored ? 'atomic_compare_and_set_success' : 'atomic_compare_and_set_miss');
 
         return $stored;
+    }
+
+    /** @return array{adapter: class-string, scope: string} */
+    public function describeAuthority(): array
+    {
+        $adapter = $this->adapter;
+        while ($adapter instanceof NodeCacheAdapter || $adapter instanceof Adapter\TieredCacheAdapter) {
+            $authority = $adapter->atomicAuthority();
+            if ($authority === null) {
+                break;
+            }
+            $adapter = $authority;
+        }
+
+        return [
+            'adapter' => $adapter::class,
+            'scope' => match ($adapter::class) {
+                Adapter\ArrayCacheAdapter::class, Adapter\WeakMapCacheAdapter::class => 'instance',
+                Adapter\ApcuCacheAdapter::class => 'apcu-segment',
+                Adapter\SharedMemoryCacheAdapter::class => 'system-v-segment',
+                Adapter\FileCacheAdapter::class, Adapter\PhpFilesCacheAdapter::class => 'filesystem',
+                Adapter\MemcachedCacheAdapter::class => 'memcached-key',
+                Adapter\RedisCacheAdapter::class, Adapter\ValkeyCacheAdapter::class => 'redis-primary-key',
+                Adapter\RedisClusterCacheAdapter::class => 'redis-cluster-slot',
+                Adapter\MongoDbCacheAdapter::class => 'mongodb-document',
+                Adapter\ScyllaDbCacheAdapter::class => 'scylla-partition',
+                Adapter\PdoCacheAdapter::class => 'pdo-table',
+                NodeSqliteCacheAdapter::class => 'node-sqlite-database',
+                default => 'adapter-defined',
+            },
+        ];
     }
 
     /**
@@ -78,10 +113,11 @@ final class AtomicCache implements AtomicCacheInterface
         CacheInput::key($key);
         $item = $this->backend(
             fn(): CacheItemInterface => $this->adapter->atomicGetAndDelete($key),
-            $this->adapter->createItem($key),
+            null,
+            'atomic_get_and_delete',
         );
         $this->metric('atomic_get_and_delete');
-        if (!$item->isHit()) {
+        if ($item?->isHit() !== true) {
             $this->metric('atomic_get_and_delete_miss');
 
             return $default;
@@ -114,6 +150,7 @@ final class AtomicCache implements AtomicCacheInterface
         $stored = $this->backend(
             fn(): bool => $this->adapter->atomicSetIfAbsent($item),
             false,
+            'atomic_set_if_absent',
         );
         $this->metric($stored ? 'atomic_set_if_absent_success' : 'atomic_set_if_absent_miss');
 
@@ -121,36 +158,8 @@ final class AtomicCache implements AtomicCacheInterface
     }
 
     /** @internal */
-    public function setMetricsCollector(CacheMetricsCollectorInterface $metrics): void
+    public function setMetricsCollector(?CacheMetricsCollectorInterface $metrics): void
     {
         $this->metrics = $metrics;
-    }
-
-    /**
-     * @template T
-     * @param callable(): T $operation
-     * @param T $fallback
-     * @return T
-     * @throws CacheBackendException
-     */
-    private function backend(callable $operation, mixed $fallback): mixed
-    {
-        try {
-            return $operation();
-        } catch (Throwable $failure) {
-            $this->metric('backend_failure');
-            if (!$this->options->failOpen) {
-                throw $failure instanceof CacheBackendException
-                    ? $failure
-                    : new CacheBackendException('Cache backend operation failed.', 0, $failure);
-            }
-
-            return $fallback;
-        }
-    }
-
-    private function metric(string $name): void
-    {
-        $this->metrics->increment($this->adapter::class, $name);
     }
 }

@@ -9,6 +9,9 @@ use Infocyph\CacheLayer\Cluster\Exception\ClusterCacheException;
 
 final readonly class InvalidationEvent
 {
+    /** @internal */
+    public const string REPLAY_ORIGIN_SUFFIX = '.outbox';
+
     /** @throws ClusterCacheException */
     public function __construct(
         public ?string $id,
@@ -42,6 +45,16 @@ final readonly class InvalidationEvent
     public static function namespace(string $cluster, string $namespace, string $originNodeId): self
     {
         return new self(null, $cluster, $namespace, InvalidationEventType::NamespaceClear, null, $originNodeId, time());
+    }
+
+    /** @internal Encode an origin that still needs to apply the published event. */
+    public static function replayableOrigin(string $nodeId): string
+    {
+        if (strlen($nodeId) + strlen(self::REPLAY_ORIGIN_SUFFIX) > 255) {
+            $nodeId = substr($nodeId, 0, 215) . '.' . hash('xxh128', $nodeId);
+        }
+
+        return $nodeId . self::REPLAY_ORIGIN_SUFFIX;
     }
 
     /** @throws ClusterCacheException */

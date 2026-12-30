@@ -38,25 +38,27 @@ final readonly class RedisStreamInvalidationTransport implements InvalidationTra
             return new InvalidationBatch([]);
         }
 
+        $stream = $this->stream($cluster);
+
         try {
-            $streams = $this->client->xRead([$this->stream($cluster) => $cursor ?? '0-0'], $limit);
+            $streams = $this->client->xRead([$stream => $cursor ?? '0-0'], $limit);
         } catch (\RedisException $exception) {
             throw new ClusterTransportException('Unable to consume Redis Stream invalidation events.', 0, $exception);
         }
 
-        if (!is_array($streams)) {
+        if ($streams === []) {
             return new InvalidationBatch([]);
         }
 
-        $entries = $streams[$this->stream($cluster)] ?? null;
+        $entries = is_array($streams) ? ($streams[$stream] ?? null) : null;
         if (!is_array($entries)) {
-            return new InvalidationBatch([]);
+            throw new ClusterTransportException('Redis Stream did not return a valid invalidation batch.');
         }
 
         $events = [];
         foreach ($entries as $id => $fields) {
             if (!is_string($id) || !is_array($fields)) {
-                continue;
+                throw new ClusterTransportException('Redis Stream returned an invalid invalidation entry.');
             }
             $events[] = $this->eventFromFields($id, $fields);
         }
@@ -137,13 +139,16 @@ final readonly class RedisStreamInvalidationTransport implements InvalidationTra
             throw new ClusterTransportException('Unable to read Redis Stream invalidation boundary.', 0, $exception);
         }
 
-        if (!is_array($entries) || $entries === []) {
+        if ($entries === []) {
             return null;
         }
 
-        $id = array_key_first($entries);
+        $id = is_array($entries) ? array_key_first($entries) : null;
+        if (!is_string($id)) {
+            throw new ClusterTransportException('Redis Stream did not return a valid invalidation boundary.');
+        }
 
-        return is_string($id) ? $id : null;
+        return $id;
     }
 
     /**

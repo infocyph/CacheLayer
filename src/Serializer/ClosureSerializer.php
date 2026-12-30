@@ -17,13 +17,7 @@ final class ClosureSerializer
 
     public static function isSerialized(string $payload): bool
     {
-        if (!str_starts_with($payload, self::PREFIX)) {
-            return false;
-        }
-
-        $encoded = substr($payload, strlen(self::PREFIX));
-
-        return $encoded !== '' && base64_decode($encoded, true) !== false;
+        return self::decodePayload($payload) !== null;
     }
 
     public static function serialize(Closure $closure): string
@@ -40,13 +34,8 @@ final class ClosureSerializer
     /** @throws InvalidArgumentException */
     public static function unserialize(string $payload): Closure
     {
-        if (!self::isSerialized($payload)) {
-            throw new InvalidArgumentException('Invalid serialized Closure payload.');
-        }
-
-        $encoded = substr($payload, strlen(self::PREFIX));
-        $serialized = base64_decode($encoded, true);
-        if (!is_string($serialized)) {
+        $serialized = self::decodePayload($payload);
+        if ($serialized === null) {
             throw new InvalidArgumentException('Invalid serialized Closure payload.');
         }
 
@@ -60,5 +49,16 @@ final class ClosureSerializer
         }
 
         return $closure;
+    }
+
+    private static function decodePayload(string $payload): ?string
+    {
+        if (!str_starts_with($payload, self::PREFIX)) {
+            return null;
+        }
+        $encoded = substr($payload, strlen(self::PREFIX));
+        $serialized = $encoded === '' ? false : base64_decode($encoded, true);
+
+        return $serialized === false ? null : $serialized;
     }
 }

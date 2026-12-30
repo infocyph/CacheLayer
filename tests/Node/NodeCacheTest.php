@@ -21,10 +21,12 @@ use Infocyph\CacheLayer\Node\Adapter\NodeCacheAdapter;
 use Infocyph\CacheLayer\Node\Adapter\NodeSqliteCacheAdapter;
 use Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection;
 use Infocyph\CacheLayer\Node\Exception\NodeCacheConfigurationException;
+use Infocyph\CacheLayer\Node\Exception\NodeCacheStorageException;
 use Infocyph\CacheLayer\Node\Maintenance\NodeCachePruner;
 use Infocyph\CacheLayer\Node\NodeCache;
 use Infocyph\CacheLayer\Node\NodeCacheConfig;
 use Infocyph\CacheLayer\Tests\Cache\Support\FaultingFileCacheAdapter;
+use Infocyph\CacheLayer\Tests\Cache\Support\PausingArrayCacheValue;
 use Psr\Cache\CacheItemInterface;
 
 $nodeFixtureDirectory = '';
@@ -238,6 +240,22 @@ test('node cache supports deferred writes through its composed PSR-6 item', func
         ->and($cache->get('deferred'))->toBe('value');
 });
 
+test('node SQLite retains deferred entries for retry after a rolled-back write', function (): void {
+    $connection = new \PDO('sqlite::memory:');
+    $adapter = new NodeSqliteCacheAdapter($connection, 'deferred-retry');
+    $connection->exec("CREATE TRIGGER reject_deferred BEFORE INSERT ON cachelayer_node_entries BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+
+    expect($adapter->saveDeferred($adapter->createItem('first')->set(1)))->toBeTrue()
+        ->and(fn() => $adapter->commit())->toThrow(NodeCacheStorageException::class)
+        ->and($connection->inTransaction())->toBeFalse()
+        ->and($adapter->getItem('first')->get())->toBe(1);
+
+    $connection->exec('DROP TRIGGER reject_deferred');
+
+    expect($adapter->commit())->toBeTrue()
+        ->and(new NodeSqliteCacheAdapter($connection, 'deferred-retry')->getItem('first')->get())->toBe(1);
+});
+
 test('node cache uses the configured shared lock provider for remember operations', function () use (&$nodeFixtureFile): void {
     $lock = new class implements LockProviderInterface {
         public int $acquired = 0;
@@ -362,7 +380,7 @@ test('node cache applies the complete cache policy from its configuration', func
         namespace: 'policy',
         apcuEnabled: false,
         options: new CacheOptions(
-            integrityKey: 'node-policy-key',
+            integrityKey: random_bytes(32),
             maxPayloadBytes: 1_048_576,
             failOpen: false,
         ),
@@ -436,6 +454,7 @@ test('node disables a failed L1 before it can serve stale data', function () use
             return $items;
         }
 
+        /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
         #[\Override]
         public function save(CacheItemInterface $item): bool
         {
@@ -448,6 +467,7 @@ test('node disables a failed L1 before it can serve stale data', function () use
             return true;
         }
 
+        /** @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException */
         #[\Override]
         public function saveItems(array $items): bool
         {
@@ -611,3 +631,99 @@ test('node L2-only cache delegates native SQLite atomic operations', function ()
         ->and($atomic->getAndDelete('claim'))->toBe(3)
         ->and($second->has('claim'))->toBeFalse();
 });
+
+test('SQLite resolver reservations are visible to peers and revoked by committed mutations', function (string $mutation) use (&$nodeFixtureConfig): void {
+    $first = NodeCache::create($nodeFixtureConfig);
+    $second = NodeCache::create($nodeFixtureConfig);
+    $resolver = new \Fiber(static fn (): mixed => $first->rememberFenced('resolution', static function (): string {
+        \Fiber::suspend();
+
+        return 'older';
+    }, tags: ['group']));
+    $resolver->start();
+
+    expect($second->has('resolution'))->toBeFalse()
+        ->and(fn (): mixed => $second->rememberFenced('resolution', static fn (): string => 'contender'))
+        ->toThrow(\Infocyph\CacheLayer\Exceptions\CacheBackendException::class);
+    $changed = match ($mutation) {
+        'delete' => $second->delete('resolution'),
+        'clear' => $second->clear(),
+        'tag' => $second->invalidateTag('group'),
+        'write' => $second->set('resolution', 'newer'),
+        default => throw new RuntimeException('Unknown fixture mutation.'),
+    };
+    expect($changed)->toBeTrue();
+    $resolver->resume();
+
+    expect($resolver->getReturn())->toBe('older')
+        ->and($second->get('resolution'))->toBe($mutation === 'write' ? 'newer' : null);
+})->with(['delete', 'clear', 'tag', 'write']);
+
+test('SQLite fenced resolve can repopulate a tag-invalidated row', function () use (&$nodeFixtureConfig): void {
+    $first = NodeCache::create($nodeFixtureConfig);
+    $second = NodeCache::create($nodeFixtureConfig);
+    expect($first->rememberFenced('resolution', static fn (): string => 'original', tags: ['group']))->toBe('original')
+        ->and($second->invalidateTag('group'))->toBeTrue()
+        ->and($first->rememberFenced('resolution', static fn (): string => 'refreshed', tags: ['group']))->toBe('refreshed')
+        ->and($second->get('resolution'))->toBe('refreshed');
+});
+
+test('SQLite passes an expired reservation to a peer and the old owner cannot remove the new value', function () use (&$nodeFixtureConfig): void {
+    $first = NodeCache::create($nodeFixtureConfig);
+    $second = NodeCache::create($nodeFixtureConfig);
+    $resolver = new \Fiber(static fn (): mixed => $first->rememberFenced('resolution', static function (): string {
+        \Fiber::suspend();
+
+        return 'older';
+    }));
+    $resolver->start();
+
+    $fixture = NodeSqliteConnection::create($nodeFixtureConfig);
+    $fixture->exec("UPDATE cachelayer_node_entries SET expires_at = 1 WHERE cache_key = 'd:resolution'");
+    expect($second->rememberFenced('resolution', static fn (): string => 'new owner'))->toBe('new owner');
+    $resolver->resume();
+
+    expect($resolver->getReturn())->toBe('older')->and($first->get('resolution'))->toBe('new owner');
+});
+
+test('SQLite writes bind their own key after application serialization resumes', function () use (&$nodeFixtureFile): void {
+    $config = new NodeCacheConfig($nodeFixtureFile, 'serialize-writes', apcuEnabled: false, options: new CacheOptions(allowObjects: true));
+    $cache = NodeCache::create($config);
+    $writer = new \Fiber(static fn (): bool => $cache->set('first', new PausingArrayCacheValue()));
+    $writer->start();
+    expect($writer->isSuspended())->toBeTrue()->and($cache->set('second', 'second'))->toBeTrue();
+    $writer->resume();
+
+    expect($writer->getReturn())->toBeTrue()
+        ->and($cache->get('second'))->toBe('second');
+});
+
+test('Node invalidation fences a suspended lower read or upper promotion', function (bool $pauseDuringPromotion) use (&$nodeFixtureConfig): void {
+    $options = new CacheOptions(allowObjects: true);
+    $l1 = new ArrayCacheAdapter('node-promotion-fence');
+    $l2 = new NodeSqliteCacheAdapter(NodeSqliteConnection::create($nodeFixtureConfig), $nodeFixtureConfig->namespace);
+    $cache = new Cache(new NodeCacheAdapter($l1, $l2), options: $options);
+    $seed = new \Fiber(static fn (): bool => $l2->save($l2->createItem('older')->set(
+        new PausingArrayCacheValue(pauseOnWriteAfterRead: $pauseDuringPromotion),
+    )));
+    $seed->start();
+    $seed->resume();
+    expect($seed->getReturn())->toBeTrue();
+
+    $fetch = new \Fiber(static fn (): mixed => $cache->get('older'));
+    $fetch->start();
+    if ($pauseDuringPromotion) {
+        $fetch->resume();
+    }
+    expect($fetch->isSuspended())->toBeTrue()
+        ->and($cache->delete('older'))->toBeTrue();
+    $fetch->resume();
+    expect($fetch->getReturn())->toBeInstanceOf(PausingArrayCacheValue::class);
+
+    $readTier = new \Fiber(static fn (): bool => $l1->getItem('older')->isHit());
+    $readTier->start();
+    if ($readTier->isSuspended()) {
+        $readTier->resume();
+    }
+    expect($readTier->getReturn())->toBeFalse()->and($cache->has('older'))->toBeFalse();
+})->with([false, true]);

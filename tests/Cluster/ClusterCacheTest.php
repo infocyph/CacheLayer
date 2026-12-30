@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cluster;
 
 use Infocyph\CacheLayer\Cluster\ClusterCache;
+use Fiber;
 use FilesystemIterator;
 use PDO;
 use RecursiveDirectoryIterator;
@@ -113,6 +114,65 @@ test('cluster key, tag, and namespace invalidations are replayed to another node
 
     expect($clusterFixture->nodeB->consume())->toBe(1)
         ->and($clusterFixture->nodeB->cache()->get('settings'))->toBeNull();
+});
+
+test('consumed invalidation revokes a resolver already running on the receiving node', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $cache = $clusterFixture->nodeB->cache();
+    $resolver = new Fiber(static fn (): mixed => $cache->rememberFenced('product.44', static function (): string {
+        Fiber::suspend();
+
+        return 'older';
+    }));
+    $resolver->start();
+    $clusterFixture->nodeA->invalidateKey('product.44');
+    expect($clusterFixture->nodeB->consume())->toBe(1);
+    $resolver->resume();
+
+    expect($resolver->getReturn())->toBe('older')->and($cache->has('product.44'))->toBeFalse();
+});
+
+test('cluster cache reads bypass lag, retention gaps and unknown health until the consumer catches up', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $transport = $clusterFixture->transport;
+    $runtime = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', maxInvalidationLagSeconds: 5),
+        $transport,
+    );
+    $cache = $runtime->cache();
+    expect($runtime->cacheForRead())->toBe($cache);
+    $cache->set('cached', 'stale');
+    $transport->publish(new InvalidationEvent(null, 'test-cluster', 'application', InvalidationEventType::Key, 'cached', 'writer', time() - 30));
+
+    expect($runtime->cacheForRead())->toBeNull()
+        ->and($clusterFixture->nodeB->cacheForRead())->toBe($clusterFixture->nodeB->cache())
+        ->and($cache->get('cached'))->toBe('stale')
+        ->and($runtime->consume())->toBe(1)
+        ->and($runtime->cacheForRead())->toBe($cache)
+        ->and($cache->has('cached'))->toBeFalse();
+
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'fresh-event', 'writer'));
+    expect($runtime->cacheForRead())->toBe($cache);
+    $transport->beforeRead = static function (): void {
+        throw new \Infocyph\CacheLayer\Cluster\Exception\ClusterTransportException('Simulated transport outage.');
+    };
+    expect($runtime->cacheForRead())->toBeNull();
+    $transport->beforeRead = null;
+    $transport->discardBefore('test-cluster', 2);
+
+    expect($runtime->cacheForRead())->toBeNull()
+        ->and($runtime->recoverIfRequired())->toBeTrue()
+        ->and($runtime->cacheForRead())->toBe($cache);
+});
+
+test('cluster read lag budgets must be nonnegative', function (): void {
+    expect(fn (): ClusterCacheConfig => new ClusterCacheConfig('test-cluster', 'node-a', 'memory-primary', maxInvalidationLagSeconds: -1))
+        ->toThrow(\Infocyph\CacheLayer\Cluster\Exception\ClusterConfigurationException::class);
 });
 
 test('recovery clears a local node when its cursor predates retained events', function () use (&$clusterFixture): void {
@@ -333,27 +393,81 @@ test('scoped cursor persists across runtime restart and reset', function () use 
         ->and($cursor->requiresRecovery())->toBeFalse();
 });
 
+test('an overlapping consumer cannot move a SQLite cursor backwards', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+
+    $transport = $clusterFixture->transport;
+    $cluster = $clusterFixture->clusterConfigB;
+    $fast = $clusterFixture->nodeB;
+    $slow = ClusterCache::create($clusterFixture->nodeConfigB, $cluster, $transport);
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'one', 'writer'));
+    $latest = $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'two', 'writer'));
+
+    $transport->beforeRead = static function (): void {
+        Fiber::suspend();
+    };
+    $reader = new Fiber(fn(): int => $slow->consume(1));
+    $reader->start();
+    expect($reader->isSuspended())->toBeTrue();
+    $transport->beforeRead = null;
+
+    expect($fast->consume(2))->toBe(2)
+        ->and(fn(): mixed => $reader->resume())->toThrow(ClusterCacheException::class, 'cursor changed')
+        ->and($fast->status()->cursor)->toBe($latest)
+        ->and($slow->consume(1))->toBe(0);
+});
+
 test('cluster status reports cursor position, pending events, and consume results', function () use (&$clusterFixture): void {
     if ($clusterFixture === null) {
         throw new \RuntimeException('Integration fixture setup did not run.');
     }
 
-    $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', 'first', 'writer'));
-    $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', 'second', 'writer'));
+    $now = time();
+    $clusterFixture->transport->publish(new InvalidationEvent(
+        null,
+        'test-cluster',
+        'application',
+        InvalidationEventType::Key,
+        'first',
+        'writer',
+        $now - 120,
+    ));
+    $clusterFixture->transport->publish(new InvalidationEvent(
+        null,
+        'test-cluster',
+        'application',
+        InvalidationEventType::Key,
+        'second',
+        'writer',
+        $now + 120,
+    ));
 
     $before = $clusterFixture->nodeB->status();
     $clusterFixture->nodeB->consume(1);
     $after = $clusterFixture->nodeB->status();
+    $clusterFixture->nodeB->consume(1);
 
     expect($before->cursor)->toBeNull()
         ->and($before->oldestAvailableEventId)->toBe('1')
         ->and($before->newestAvailableEventId)->toBe('2')
         ->and($before->pendingEventCount)->toBe(2)
+        ->and($before->oldestPendingEventAgeSeconds)->toBeGreaterThanOrEqual(120)
         ->and($after->cursor)->toBe('1')
         ->and($after->cursorUpdatedAt)->toBeInt()
         ->and($after->pendingEventCount)->toBe(1)
+        ->and($after->oldestPendingEventAgeSeconds)->toBeNull()
         ->and($after->lastConsumeCount)->toBe(1)
-        ->and($after->lastConsumeError)->toBeNull();
+        ->and($after->lastConsumeError)->toBeNull()
+        ->and($clusterFixture->nodeB->status()->oldestPendingEventAgeSeconds)->toBe(0);
+});
+
+test('cluster status omits untrusted failure details', function (): void {
+    $tracker = new ClusterStatusTracker();
+    $tracker->recordFailure(new ClusterTransportException('sensitive connection details'));
+    expect($tracker->snapshot('cluster', 'node', null, null, null, null, null)->lastConsumeError)
+        ->toBe('Invalidation transport failed.');
 });
 
 test('cluster drain consumes a bounded sequence of event batches', function () use (&$clusterFixture): void {
@@ -536,6 +650,161 @@ test('transactional outbox events replay on their origin node after a post-commi
 
     expect($runtime->consume())->toBe(1)
         ->and($runtime->cache()->get('product.42'))->toBeNull();
+});
+
+test('a publish-first invalidation replays on its origin after local invalidation fails', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $runtime = $clusterFixture->nodeA;
+    $runtime->cache()->set('publish-first', 'stale', 300);
+    $coordinator = new \Infocyph\CacheLayer\Cluster\Coordinator\ClusterCoordinator(
+        new Cache(new RejectingClusterCacheAdapter()),
+        'test-cluster',
+        'application',
+        'node-a',
+        $clusterFixture->transport,
+        invalidateLocallyFirst: false,
+    );
+
+    expect(fn () => $coordinator->invalidateKey('publish-first'))->toThrow(ClusterCacheException::class)
+        ->and($runtime->cache()->get('publish-first'))->toBe('stale')
+        ->and($runtime->consume())->toBe(1)
+        ->and($runtime->cache()->has('publish-first'))->toBeFalse();
+});
+
+test('outbox origins remain replayable at full node ID length and when an origin marker matches a node ID', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $connection = new PDO('sqlite:' . $clusterFixture->clusterDirectory . '/outbox-origins.sqlite');
+    $transport = new PdoInvalidationTransport($connection, allowSqliteForTesting: true);
+    $observer = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-a.outbox', 'origin-test'),
+        $transport,
+    );
+    foreach (['node-a', str_repeat('n', 255)] as $sourceId) {
+        $source = ClusterCache::create(
+            $clusterFixture->nodeConfigA,
+            new ClusterCacheConfig('test-cluster', $sourceId, 'origin-test'),
+            $transport,
+        );
+        $observer->cache()->set('outbox-record', 'stale', 300);
+        $connection->beginTransaction();
+        $source->outbox($connection)->invalidateKey('outbox-record');
+        $connection->commit();
+        expect($observer->consume())->toBe(1)->and($observer->cache()->has('outbox-record'))->toBeFalse();
+    }
+});
+
+test('coalesced cluster runs apply distinct ids once and advance through ignored events', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $transport = $clusterFixture->transport;
+    $runtime = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $transport,
+    );
+    $runtime->cache()->setTagged('tagged', 'stale', ['one'], 300);
+    $runtime->cache()->set('numeric', 'keep', 300);
+    $runtime->cache()->set('0', 'stale', 300);
+    $pdo = \Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection::create($clusterFixture->nodeConfigB);
+    $pdo->exec('CREATE TABLE tag_updates(n INT NOT NULL)');
+    $pdo->exec("CREATE TRIGGER count_tag_updates AFTER UPDATE ON cachelayer_node_entries WHEN OLD.cache_key = 'm:tag:one' BEGIN INSERT INTO tag_updates VALUES (1); END");
+
+    $transport->publish(InvalidationEvent::tag('test-cluster', 'application', 'one', 'writer'));
+    $transport->publish(InvalidationEvent::tag('test-cluster', 'application', 'one', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', '0', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'other-scope', 'numeric', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'numeric', 'node-b'));
+
+    expect($runtime->consume())->toBe(5)
+        ->and($runtime->status()->cursor)->toBe('5')
+        ->and($runtime->cache()->has('tagged'))->toBeFalse()
+        ->and($runtime->cache()->has('0'))->toBeFalse()
+        ->and($runtime->cache()->get('numeric'))->toBe('keep')
+        ->and(\Infocyph\CacheLayer\Tests\Support\CacheFixture::countRows($pdo, 'SELECT COUNT(*) FROM tag_updates'))->toBe(1);
+});
+
+test('a failed coalesced delete retains the preceding cursor boundary and can replay the whole group', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $transport = $clusterFixture->transport;
+    $runtime = ClusterCache::create(
+        $clusterFixture->nodeConfigB,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $transport,
+    );
+    $runtime->cache()->setMultiple(['first' => 'first', 'fixed' => 'fixed']);
+    $pdo = \Infocyph\CacheLayer\Node\Connection\NodeSqliteConnection::create($clusterFixture->nodeConfigB);
+    $pdo->exec("CREATE TRIGGER refuse_group BEFORE DELETE ON cachelayer_node_entries WHEN OLD.cache_key = 'd:fixed' BEGIN SELECT RAISE(ABORT, 'fixture refuses delete'); END");
+    $transport->publish(InvalidationEvent::tag('test-cluster', 'application', 'preceding', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'first', 'writer'));
+    $transport->publish(InvalidationEvent::key('test-cluster', 'application', 'fixed', 'writer'));
+
+    expect(fn (): int => $runtime->consume())->toThrow(ClusterCacheException::class)
+        ->and($runtime->status()->cursor)->toBe('1')
+        ->and($runtime->cache()->get('first'))->toBe('first')
+        ->and($runtime->cache()->get('fixed'))->toBe('fixed');
+    $pdo->exec('DROP TRIGGER refuse_group');
+
+    expect($runtime->consume())->toBe(2)
+        ->and($runtime->status()->cursor)->toBe('3')
+        ->and($runtime->cache()->has('first'))->toBeFalse()
+        ->and($runtime->cache()->has('fixed'))->toBeFalse();
+});
+
+test('coalesced invalidation advances even when a key is absent from APCu', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $node = new NodeCacheConfig($clusterFixture->nodeConfigB->sqliteFile, 'application', apcuEnabled: true);
+    $runtime = ClusterCache::create(
+        $node,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $clusterFixture->transport,
+    );
+    try {
+        $runtime->cache()->set('warm', 'stale');
+        foreach (['warm', 'cold'] as $key) {
+            $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', $key, 'writer'));
+        }
+        expect($runtime->consume())->toBe(2)
+            ->and($runtime->status()->cursor)->toBe('2')
+            ->and($runtime->cache()->has('warm'))->toBeFalse();
+    } finally {
+        $runtime->cache()->clear();
+    }
+});
+
+test('coalesced invalidation respects the facade batch admission limit', function () use (&$clusterFixture): void {
+    if ($clusterFixture === null) {
+        throw new \RuntimeException('Integration fixture setup did not run.');
+    }
+    $config = new NodeCacheConfig(
+        $clusterFixture->nodeConfigB->sqliteFile,
+        'application',
+        apcuEnabled: false,
+        options: new \Infocyph\CacheLayer\Cache\CacheOptions(maxBatchKeys: 1),
+    );
+    $runtime = ClusterCache::create(
+        $config,
+        new ClusterCacheConfig('test-cluster', 'node-b', 'memory-primary', coalesceInvalidations: true),
+        $clusterFixture->transport,
+    );
+    foreach (['first', 'second'] as $key) {
+        $runtime->cache()->set($key, 'stale');
+        $clusterFixture->transport->publish(InvalidationEvent::key('test-cluster', 'application', $key, 'writer'));
+    }
+
+    expect($runtime->consume())->toBe(2)
+        ->and($runtime->status()->cursor)->toBe('2')
+        ->and($runtime->cache()->has('first'))->toBeFalse()
+        ->and($runtime->cache()->has('second'))->toBeFalse();
 });
 
 test('consumer keeps its cursor when local invalidation returns false', function () use (&$clusterFixture): void {

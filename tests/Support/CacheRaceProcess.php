@@ -10,6 +10,11 @@ require dirname(__DIR__, 2) . '/vendor/autoload.php';
 if (PHP_SAPI !== 'cli') {
     throw new RuntimeException('Cache race requires CLI execution.');
 }
+$workerArgument = $argv[1] ?? '';
+$worker = (int) $workerArgument;
+if ($worker < 1 || (string) $worker !== $workerArgument) {
+    throw new RuntimeException('Invalid cache race worker number.');
+}
 
 $input = stream_get_contents(STDIN);
 if (!is_string($input)) {
@@ -19,13 +24,11 @@ $configuration = json_decode($input, true, 512, JSON_THROW_ON_ERROR);
 if (!is_array($configuration)
     || !is_string($configuration['backend'] ?? null)
     || !is_string($configuration['namespace'] ?? null)
-    || !is_string($configuration['operation'] ?? null)
-    || !is_int($configuration['worker'] ?? null)
-    || $configuration['worker'] < 1) {
+    || !is_string($configuration['operation'] ?? null)) {
     throw new RuntimeException('Invalid cache race configuration.');
 }
 
-/** @var array{backend:string,namespace:string,operation:string,worker:int,dsn?:mixed,user?:mixed,password?:mixed,host?:mixed,port?:mixed,isolation?:mixed} $configuration */
+/** @var array{backend:string,namespace:string,operation:string,dsn?:mixed,user?:mixed,password?:mixed,host?:mixed,port?:mixed,isolation?:mixed} $configuration */
 $requireInteger = static function (mixed $value): int {
     if (!is_int($value)) {
         throw new RuntimeException('Unexpected cache race value type.');
@@ -65,7 +68,7 @@ try {
                 $dsn,
                 $user,
                 $password,
-                table: $namespace === 'schema-race' && $configuration['worker'] % 2 === 0
+                table: $namespace === 'schema-race' && $worker % 2 === 0
                     ? 'CacheLayer_Schema_Race'
                     : 'cachelayer_schema_race',
                 options: $options,
@@ -82,7 +85,6 @@ try {
         throw new RuntimeException('Unsupported cache race backend.');
     }
 
-    $worker = $configuration['worker'];
     if ($configuration['operation'] === 'remember') {
         $result = $requireInteger($cache->remember('race', static function () use ($worker): int {
             usleep(150_000);

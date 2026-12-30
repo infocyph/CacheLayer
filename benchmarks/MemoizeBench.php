@@ -18,7 +18,7 @@ final class MemoizeBench
     }
 
     /**
-     * @throws \ReflectionException
+     * @throws \Exception From a configured memoized failure.
      * @throws \UnexpectedValueException
      * @throws \LogicException
      * @throws \OverflowException
@@ -40,7 +40,7 @@ final class MemoizeBench
     }
 
     /**
-     * @throws \ReflectionException
+     * @throws \Exception From a configured memoized failure.
      * @throws \InvalidArgumentException
      * @throws \UnexpectedValueException
      * @throws \LogicException

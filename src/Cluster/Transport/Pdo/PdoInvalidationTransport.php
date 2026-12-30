@@ -58,10 +58,9 @@ final readonly class PdoInvalidationTransport implements InvalidationTransportIn
         }
 
         $events = [];
-        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            if (!is_array($row)) {
-                continue;
-            }
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
             $events[] = $this->eventFromRow(InvalidationTransportData::stringKeys($row));
         }
 

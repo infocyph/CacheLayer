@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 
 $fileFixtureCacheDir = '';
@@ -51,6 +52,24 @@ test('convenience set() and get()', function () use (&$fileFixtureCache): void {
     expect($fileFixtureCache->get('nope'))->toBeNull()
         ->and($fileFixtureCache->set('foo', 'bar', 60))->toBeTrue()
         ->and($fileFixtureCache->get('foo'))->toBe('bar');
+});
+
+test('file reads enforce the payload limit before materializing a stored value', function () use (&$fileFixtureCacheDir): void {
+    $key = random_bytes(32);
+    $writer = Cache::file('tests', $fileFixtureCacheDir, new CacheOptions(integrityKey: $key));
+    $reader = Cache::file('tests', $fileFixtureCacheDir, new CacheOptions(integrityKey: $key, maxPayloadBytes: 512));
+    $strict = Cache::file('tests', $fileFixtureCacheDir, new CacheOptions(
+        integrityKey: $key,
+        maxPayloadBytes: 512,
+        failOpen: false,
+    ));
+
+    expect($writer->set('large', str_repeat('v', 4_096)))->toBeTrue()
+        ->and($strict->setTagged('small', 'value', ['group']))->toBeTrue()
+        ->and($reader->get('large', 'missing'))->toBe('missing')
+        ->and(fn(): mixed => $strict->get('large'))->toThrow(CacheBackendException::class)
+        ->and($strict->get('small'))->toBe('value')
+        ->and($writer->get('large'))->toBe(str_repeat('v', 4_096));
 });
 
 /* ─── PSR-16 get($key, $default) ───────────────────────────────── */
@@ -135,14 +154,15 @@ test('persistence across pool instances', function () use (&$fileFixtureCacheDir
     expect($again->get('persist'))->toBe('yes');
 });
 
-test('clear() removes everything', function () use (&$fileFixtureCache): void {
-    $fileFixtureCache->set('a', 1);
-    $fileFixtureCache->set('b', 2);
-
-    $fileFixtureCache->clear();
-
-    expect($fileFixtureCache->hasItem('a'))->toBeFalse()
-        ->and($fileFixtureCache->hasItem('b'))->toBeFalse();
+test('clear removes cache data and preserves auxiliary files', function () use (&$fileFixtureCache, &$fileFixtureCacheDir): void {
+    $auxiliary = $fileFixtureCacheDir . '/cache_tests/meta/fixture.lock';
+    expect(file_put_contents($auxiliary, 'auxiliary'))->toBe(9)
+        ->and($fileFixtureCache->set('a', 1))->toBeTrue()
+        ->and($fileFixtureCache->setTagged('b', 2, ['group']))->toBeTrue()
+        ->and($fileFixtureCache->clear())->toBeTrue()
+        ->and($fileFixtureCache->hasItem('a'))->toBeFalse()
+        ->and($fileFixtureCache->hasItem('b'))->toBeFalse()
+        ->and(file_get_contents($auxiliary))->toBe('auxiliary');
 });
 
 test('file adapter bulk getItems()', function () use (&$fileFixtureCache): void {

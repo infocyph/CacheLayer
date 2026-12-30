@@ -23,12 +23,12 @@ it('rejects malformed and non-closure payloads', function () {
 });
 
 it('signs and verifies closure payloads', function () {
-    $serializer = ClosureSerializer::signed('closure-test-key');
+    $serializer = ClosureSerializer::signed(random_bytes(32));
     $payload = $serializer->serialize(static fn(int $value): int => $value * 3);
     $restored = $serializer->unserialize($payload);
 
     expect($restored(4))->toBe(12)
-        ->and(fn() => ClosureSerializer::signed('wrong-key')->unserialize($payload))
+        ->and(fn() => ClosureSerializer::signed(random_bytes(32))->unserialize($payload))
         ->toThrow(InvalidArgumentException::class)
         ->and(fn() => $serializer->unserialize($payload . 'tampered'))
         ->toThrow(InvalidArgumentException::class);

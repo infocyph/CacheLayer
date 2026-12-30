@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Memoize;
 
 use Closure;
+use InvalidArgumentException;
 use ReflectionFunction;
 
 final class OnceMemoizer
@@ -16,26 +17,32 @@ final class OnceMemoizer
     /** @var array<string, mixed> */
     private array $cache = [];
 
-    /** @var list<string> */
-    private array $order = [];
+    private int $generation = 0;
 
-    private function __construct() {}
+    private function __construct(private readonly int $maxEntries = self::LIMIT) {}
 
     public static function instance(): self
     {
         return self::$instance ??= new self();
     }
 
-    /** @internal Create lifecycle-isolated memoization state. */
-    public static function isolated(): self
+    /**
+     * @internal Create lifecycle-isolated memoization state.
+     * @throws InvalidArgumentException
+     */
+    public static function isolated(int $maxEntries = self::LIMIT): self
     {
-        return new self();
+        if ($maxEntries < 1) {
+            throw new InvalidArgumentException('Once memoization capacity must be positive.');
+        }
+
+        return new self($maxEntries);
     }
 
     public function flush(): void
     {
+        ++$this->generation;
         $this->cache = [];
-        $this->order = [];
     }
 
     /** @throws \LogicException */
@@ -46,9 +53,14 @@ final class OnceMemoizer
             return $this->cache[$key];
         }
 
+        $generation = $this->generation;
         $value = $callback();
-        $this->cache[$key] = $value;
-        $this->trackCacheKey($key);
+        if ($this->generation === $generation && !array_key_exists($key, $this->cache)) {
+            $this->cache[$key] = $value;
+            if (count($this->cache) > $this->maxEntries) {
+                unset($this->cache[array_key_first($this->cache)]);
+            }
+        }
 
         return $value;
     }
@@ -97,16 +109,5 @@ final class OnceMemoizer
         }
 
         return $callerFunction;
-    }
-
-    private function trackCacheKey(string $key): void
-    {
-        $this->order[] = $key;
-        if (count($this->order) <= self::LIMIT) {
-            return;
-        }
-
-        $oldest = array_shift($this->order);
-        unset($this->cache[$oldest]);
     }
 }

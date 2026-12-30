@@ -47,6 +47,16 @@ trait PollingLockProviderHelpers
         return max(1_000, $retrySleepMicros);
     }
 
+    /** @throws \InvalidArgumentException */
+    protected static function retryDeadline(float $waitSeconds): float
+    {
+        if (!is_finite($waitSeconds)) {
+            throw new \InvalidArgumentException('Lock wait duration must be finite.');
+        }
+
+        return (float) hrtime(true) / 1_000_000_000.0 + max(0.0, $waitSeconds);
+    }
+
     /**
      * @param string $prefix The prefix argument.
      * @param string $key The key argument.
@@ -67,11 +77,7 @@ trait PollingLockProviderHelpers
             throw new \InvalidArgumentException('Lock lease duration must be finite and positive.');
         }
 
-        if (!is_finite($waitSeconds)) {
-            throw new \InvalidArgumentException('Lock wait duration must be finite.');
-        }
-
-        $deadline = microtime(true) + max(0.0, $waitSeconds);
+        $deadline = self::retryDeadline($waitSeconds);
         $lockKey = $prefix . self::digestLockKey($key);
         $token = self::generateToken();
         if ($token === null) {
@@ -82,13 +88,9 @@ trait PollingLockProviderHelpers
             if ($attemptAcquire($lockKey, $token)) {
                 return new LockHandle($lockKey, $token, leaseSeconds: $leaseSeconds);
             }
+        } while ($this->waitForRetry($deadline));
 
-            if (microtime(true) >= $deadline) {
-                return null;
-            }
-
-            usleep($this->retrySleepMicros);
-        } while (true);
+        return null;
     }
 
     /**
@@ -107,5 +109,17 @@ trait PollingLockProviderHelpers
         } catch (Throwable) {
             // Best effort unlock.
         }
+    }
+
+    protected function waitForRetry(float $deadline): bool
+    {
+        $remaining = $deadline - (float) hrtime(true) / 1_000_000_000.0;
+        if ($remaining <= 0.0) {
+            return false;
+        }
+
+        usleep((int) min($this->retrySleepMicros, ceil($remaining * 1_000_000.0)));
+
+        return (float) hrtime(true) / 1_000_000_000.0 < $deadline;
     }
 }

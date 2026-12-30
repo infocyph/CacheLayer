@@ -23,9 +23,18 @@ Highlights:
 * restrictive directory validation and atomic metadata replacement
 * immutable namespace and directory configuration
 
-Expired files are removed lazily when encountered; applications with very
-large, low-read keysets should periodically clear or rotate their cache
-directory as an operational maintenance policy.
+With a configured ``maxPayloadBytes``, reads load at most that many bytes plus
+one byte to detect an oversized record. Tag metadata reads use a separate
+33-byte limit for the 32-byte generation and its overflow check.
+
+Expired entries become misses. An explicit delete, overwrite, or namespace
+clear reclaims the associated storage.
+
+For a hard storage budget, provide a private cache directory on a dedicated
+size-limited filesystem. Include room for locks, tag metadata, and the
+temporary file used to replace a record. A failed replacement preserves the
+existing record and cleans up its temporary file. A disposable container can
+use a `size-limited tmpfs mount <https://docs.docker.com/engine/storage/tmpfs/>`_.
 
 Best for local/single-host environments.
 

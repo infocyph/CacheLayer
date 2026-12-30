@@ -25,6 +25,11 @@ Highlights:
 
 You may pass your own preconfigured ``Memcached`` client.
 
+Use ``CacheOptions(failOpen: false)`` to report backend read failures.
+With an integrity key, strict reads and atomic operations preserve rejected
+records and report a backend exception. Migrate or expire legacy unsigned
+entries before requiring authenticated records.
+
 Example
 -------
 

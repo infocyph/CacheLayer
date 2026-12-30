@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Support;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use InvalidArgumentException;
 use RuntimeException;
 use ValueError;
@@ -41,6 +42,29 @@ final class RedisConnection
     }
 
     /**
+     * @internal
+     * @param non-empty-list<array{string, int, string}> $records
+     * @throws InvalidArgumentException
+     */
+    public static function writeExpiring(\Redis $connection, array $records, ?int $chunkSize): bool
+    {
+        $count = count($records);
+        if ($chunkSize === null || $count <= $chunkSize) {
+            return self::writePipeline($connection, $records);
+        }
+        if ($chunkSize < 1) {
+            throw new InvalidArgumentException('The Redis pipeline chunk size must be positive.');
+        }
+        for ($offset = 0; $offset < $count; $offset += $chunkSize) {
+            if (!self::writePipeline($connection, array_slice($records, $offset, $chunkSize))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * @param \Redis $connection The connected client.
      * @param string|array|null $credentials The optional Redis credentials.
      * @phpstan-param string|array{string, string}|null $credentials
@@ -57,11 +81,16 @@ final class RedisConnection
      * @param array $parts The parsed DSN parts.
      * @phpstan-param array<string, int|string> $parts
      * @phpstan-return string|array{string, string}|null
+     * @throws InvalidArgumentException
      */
     private static function parseCredentials(#[\SensitiveParameter] array $parts): string|array|null
     {
         $pass = $parts['pass'] ?? null;
         if (!is_string($pass) || $pass === '') {
+            if (isset($parts['user']) || isset($parts['pass'])) {
+                throw new InvalidArgumentException('Invalid Redis-compatible DSN.');
+            }
+
             return null;
         }
 
@@ -111,6 +140,8 @@ final class RedisConnection
             || !in_array($scheme, ['redis', 'valkey'], true)
             || !is_string($host)
             || $host === ''
+            || isset($parts['query'])
+            || isset($parts['fragment'])
         ) {
             throw new InvalidArgumentException('Invalid Redis-compatible DSN.');
         }
@@ -147,5 +178,20 @@ final class RedisConnection
         }
 
         return $parts;
+    }
+
+    /** @param list<array{string, int, string}> $records */
+    private static function writePipeline(\Redis $connection, array $records): bool
+    {
+        $pipeline = AdapterValueNormalizer::redisPipeline($connection->multi(\Redis::PIPELINE));
+        if ($pipeline === null) {
+            return false;
+        }
+        foreach ($records as [$key, $ttl, $blob]) {
+            $pipeline->setex($key, $ttl, $blob);
+        }
+        $results = $pipeline->exec();
+
+        return AdapterValueNormalizer::completeWriteBatch($results, count($records));
     }
 }

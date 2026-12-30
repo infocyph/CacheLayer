@@ -12,6 +12,41 @@ use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 /** @internal */
 final class CacheInput
 {
+    /**
+     * @template K
+     * @template V
+     * @param iterable<K, V> $entries
+     * @return iterable<K, V>
+     * @throws CacheInvalidArgumentException
+     */
+    public static function boundedBatch(iterable $entries, ?int $maximum): iterable
+    {
+        if ($maximum === null) {
+            return $entries;
+        }
+        if (is_array($entries)) {
+            self::limitKeys($entries, $maximum);
+
+            return $entries;
+        }
+
+        return (static function () use ($entries, $maximum): \Generator {
+            $count = 0;
+            foreach ($entries as $key => $entry) {
+                if (++$count > $maximum) {
+                    throw new CacheInvalidArgumentException("A batch supports at most {$maximum} keys.");
+                }
+
+                yield $key => $entry;
+            }
+        })();
+    }
+
+    public static function bucket(string $key, int $bucketCount): int
+    {
+        return hexdec(substr(hash('xxh3', $key), 0, 8)) % $bucketCount;
+    }
+
     /** @throws CacheInvalidArgumentException */
     public static function expiryTimestamp(int $ttl, int $now): int
     {
@@ -21,6 +56,39 @@ final class CacheInput
         }
 
         return $now + $ttl;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<int, list<string>>
+     */
+    public static function groupByBucket(array $keys, int $bucketCount): array
+    {
+        $groups = [];
+        foreach ($keys as $key) {
+            $groups[self::bucket($key, $bucketCount)][] = $key;
+        }
+
+        return $groups;
+    }
+
+    /** @phpstan-assert-if-true =string $value */
+    public static function isGeneration(mixed $value): bool
+    {
+        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value);
+    }
+
+    public static function jitteredTtl(?int $ttl, ?int $percent): ?int
+    {
+        if ($ttl === null || $ttl <= 1 || $percent === 0) {
+            return $ttl;
+        }
+
+        $rate = $percent ?? 8;
+        $maximum = intdiv($ttl, 100) * $rate + intdiv(($ttl % 100) * $rate, 100);
+        $maximum = min($ttl - 1, max($percent === null ? 1 : 0, $maximum));
+
+        return $maximum === 0 ? $ttl : $ttl - random_int(0, $maximum);
     }
 
     /** @throws CacheInvalidArgumentException */
@@ -34,40 +102,40 @@ final class CacheInput
     }
 
     /**
-     * @param array<array-key, mixed> $keys
+     * @param iterable<mixed> $keys
      * @return list<string>
      * @throws CacheInvalidArgumentException
      */
-    public static function keys(array $keys): array
+    public static function keys(iterable $keys, ?int $maximum = null, bool $checkTypesFirst = false): array
     {
         $validated = [];
-        foreach ($keys as $key) {
+        foreach (self::boundedBatch($keys, $maximum) as $key) {
             if (!is_string($key)) {
                 throw new CacheInvalidArgumentException('Cache keys must be strings.');
             }
-            self::key($key);
+            if (!$checkTypesFirst) {
+                self::key($key);
+            }
             $validated[] = $key;
+        }
+        if ($checkTypesFirst) {
+            foreach ($validated as $key) {
+                self::key($key);
+            }
         }
 
         return $validated;
     }
 
     /**
-     * @param iterable<mixed> $keys
-     * @return list<string>
+     * @param array<array-key, mixed> $keys
      * @throws CacheInvalidArgumentException
      */
-    public static function materializeKeys(iterable $keys): array
+    public static function limitKeys(array $keys, int $maximum): void
     {
-        $materialized = [];
-        foreach ($keys as $key) {
-            if (!is_string($key)) {
-                throw new CacheInvalidArgumentException('Cache keys must be strings.');
-            }
-            $materialized[] = $key;
+        if (count($keys) > $maximum) {
+            throw new CacheInvalidArgumentException("A batch supports at most {$maximum} keys.");
         }
-
-        return self::keys($materialized);
     }
 
     /** @throws CacheInvalidArgumentException */
@@ -82,6 +150,11 @@ final class CacheInput
         }
 
         return $namespace;
+    }
+
+    public static function normalizeGeneration(mixed $value): ?string
+    {
+        return self::isGeneration($value) ? strtolower($value) : null;
     }
 
     /** @throws CacheInvalidArgumentException */
@@ -150,5 +223,27 @@ final class CacheInput
         throw new CacheInvalidArgumentException(
             'TTL must be null, an integer, DateInterval, or DateTimeInterface.',
         );
+    }
+
+    /**
+     * @param array<array-key, mixed> $caps
+     * @return array<int, int>
+     * @throws CacheInvalidArgumentException
+     */
+    public static function upperTierTtlCaps(array $caps, int $tiers): array
+    {
+        $valid = [];
+        foreach ($caps as $index => $ttl) {
+            if (!is_int($index) || $index < 0 || $index >= $tiers
+                || ($ttl !== null && (!is_int($ttl) || $ttl < 1))) {
+                throw new CacheInvalidArgumentException('A tier TTL must be null or positive and assigned to an upper tier.');
+            }
+            if ($ttl !== null) {
+                self::expiryTimestamp($ttl, time());
+                $valid[$index] = $ttl;
+            }
+        }
+
+        return $valid;
     }
 }

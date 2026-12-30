@@ -34,6 +34,9 @@ Atomic coordination requires an authoritative Valkey connection. Use dedicated,
 untagged coordination keys for replay claims, challenges, state transitions,
 and one-time state.
 
+Valkey supports the same opt-in native script cache as :doc:`redis`. The
+account needs ``SCRIPT LOAD``, ``EVALSHA``, and ``EVAL`` permissions.
+
 DSN notes:
 
 * host/port parsed from DSN

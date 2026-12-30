@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Lock;
 
+use Infocyph\CacheLayer\Support\RedisValueGuard;
 use RuntimeException;
 
 final readonly class RedisLockProvider implements LockProviderInterface
@@ -27,23 +28,28 @@ final readonly class RedisLockProvider implements LockProviderInterface
 
     /**
      * @throws \InvalidArgumentException
+     * @throws RuntimeException
+     * @phpstan-impure
      */
     #[\Override]
     public function acquire(string $key, float $waitSeconds, float $leaseSeconds = 30.0): ?LockHandle
     {
         $ttlMs = self::leaseMilliseconds($leaseSeconds);
+        RedisValueGuard::assertImmediateCommands($this->redis);
 
         return $this->acquireWithRetry(
             $this->prefix,
             $key,
             $waitSeconds,
             $leaseSeconds,
-            fn(string $lockKey, string $token): bool => $this->redis->set($lockKey, $token, ['nx', 'px' => $ttlMs]) === true,
+            fn(string $lockKey, string $token): bool => RedisValueGuard::setNx($this->redis, $lockKey, $token, ['nx', 'px' => $ttlMs]),
         );
     }
 
     /**
      * @throws \InvalidArgumentException
+     * @throws RuntimeException
+     * @phpstan-impure
      */
     #[\Override]
     public function refresh(?LockHandle $handle, float $leaseSeconds): bool
@@ -60,9 +66,13 @@ end
 return 0
 LUA;
 
-        $result = $this->redis->eval($script, [$handle->key, $handle->token, $ttlMs], 1);
-
-        return $result === 1 || $result === '1';
+        return RedisValueGuard::conditionalResult(RedisValueGuard::evaluateScript(
+            $this->redis,
+            $script,
+            [$handle->key, $handle->token, (string) $ttlMs],
+            1,
+            false,
+        ));
     }
 
     #[\Override]
@@ -78,7 +88,7 @@ LUA;
         $this->releaseWithGuard(
             $handle,
             function (LockHandle $lock) use ($script): void {
-                $this->redis->eval($script, [$lock->key, $lock->token], 1);
+                RedisValueGuard::evaluateScript($this->redis, $script, [$lock->key, $lock->token], 1, false);
             },
         );
     }

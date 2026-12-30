@@ -90,9 +90,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
                 return false;
             }
 
-            $store[$mapped] = $replacementBlob;
-
-            return $this->store($store);
+            return $this->store(array_replace($store, [$mapped => $replacementBlob]), $store);
         });
     }
 
@@ -136,9 +134,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
                 return false;
             }
 
-            $store[$mapped] = $blob;
-
-            return $this->store($store);
+            return $this->store(array_replace($store, [$mapped => $blob]), $store);
         });
     }
 
@@ -148,14 +144,10 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function clear(): bool
     {
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return $this->withExclusiveLock(
-            fn(): bool => shm_put_var(
-                $this->segment,
-                self::VAR_ID,
-                [self::OWNER_KEY => $this->ownerIdentity()],
-            ),
+            fn(): bool => $this->store([self::OWNER_KEY => $this->ownerIdentity()]),
         );
     }
 
@@ -169,12 +161,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
         $this->discardDeferredKey($key);
         $mapped = $this->map($key);
 
-        return $this->withExclusiveLock(function () use ($mapped): bool {
-            $store = $this->loadStore();
-            unset($store[$mapped]);
-
-            return $this->store($store);
-        });
+        return $this->withExclusiveLock(fn(): bool => $this->updateStore([], [$mapped]));
     }
 
     /**
@@ -211,11 +198,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             },
         );
 
-        return $this->genericFromBlobWithInvalidator(
-            $key,
-            $blob,
-            static fn(): bool => true,
-        );
+        return $this->genericFromStateBlob($key, $blob);
     }
 
     /**
@@ -227,16 +210,6 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     public function getTagGenerations(array $tags): array
     {
         return $this->withExclusiveLock(fn(): array => $this->initializeTagGenerations($tags));
-    }
-
-    /**
-     * @throws RuntimeException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
     }
 
     /**
@@ -279,12 +252,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $this->storeTagGenerations($generations);
+        return $this->storeTagGenerations(self::newTagGenerations($tags));
     }
 
     /**
@@ -297,12 +265,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             $mapped = $this->map($saveItem->getKey());
             $blob = $this->encodeItem($saveItem, $expires['expiresAt']);
 
-            return $this->withExclusiveLock(function () use ($mapped, $blob): bool {
-                $store = $this->loadStore();
-                $store[$mapped] = $blob;
-
-                return $this->store($store);
-            });
+            return $this->withExclusiveLock(fn(): bool => $this->updateStore([$mapped => $blob], []));
         });
     }
 
@@ -340,18 +303,15 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function storeTagGenerations(array $generations): bool
     {
-        return $this->withExclusiveLock(function () use ($generations): bool {
-            $store = $this->loadStore();
-            foreach ($generations as $tag => $generation) {
-                $tag = (string) $tag;
-                if (!self::isGeneration($generation)) {
-                    return false;
-                }
-                $store[$this->mapTag($tag)] = strtolower($generation);
+        $records = [];
+        foreach ($generations as $tag => $generation) {
+            if (!self::isGeneration($generation)) {
+                return false;
             }
+            $records[$this->mapTag((string) $tag)] = strtolower($generation);
+        }
 
-            return $this->store($store);
-        });
+        return $this->withExclusiveLock(fn(): bool => $this->updateStore($records, []));
     }
 
     /**
@@ -375,7 +335,10 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
         return $segment;
     }
 
-    /** @param array<string, string> $store */
+    /**
+     * @param array<string, string> $store
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     */
     private function cachedRecord(array $store, string $key, string $mapped): ?CacheRecord
     {
         $blob = $store[$mapped] ?? null;
@@ -383,7 +346,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             return null;
         }
 
-        $record = $this->decodeRecordFromBlob($blob, $key);
+        $record = $this->decodeStateRecord($blob, $key);
 
         return $record instanceof CacheRecord && $this->recordTagsAreCurrent($record, $store)
             ? $record
@@ -396,15 +359,15 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function consumeRecord(string $key, string $mapped): CacheItemInterface
     {
-        $store = $this->loadStore();
+        $previous = $store = $this->loadStore();
         $blob = $store[$mapped] ?? null;
         if (!is_string($blob)) {
             return $this->genericMiss($key);
         }
 
-        $record = $this->decodeRecordFromBlob($blob, $key);
+        $record = $this->decodeStateRecord($blob, $key);
         unset($store[$mapped]);
-        if (!$this->store($store)) {
+        if (!$this->store($store, $previous)) {
             throw new RuntimeException('Unable to persist shared-memory atomic consume.');
         }
         if (!$record instanceof CacheRecord || !$this->recordTagsAreCurrent($record, $store)) {
@@ -448,6 +411,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     private function fetchStoredItems(array $keys): array
     {
@@ -456,10 +420,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
         foreach ($keys as $key) {
             $mapped = $this->map($key);
             $blob = $store[$mapped] ?? null;
-            $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
-            $items[$key] = $record === null
-                ? $this->genericMiss($key)
-                : $this->genericItemFromRecord($key, $record);
+            $items[$key] = $this->genericFromStateBlob($key, $blob);
         }
 
         return $items;
@@ -472,7 +433,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function initializeTagGenerations(array $tags): array
     {
-        $store = $this->loadStore();
+        $previous = $store = $this->loadStore();
         $generations = [];
         $changed = false;
         foreach ($tags as $tag) {
@@ -485,7 +446,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             }
             $generations[$tag] = $generation;
         }
-        if ($changed && !$this->store($store)) {
+        if ($changed && !$this->store($store, $previous)) {
             throw new RuntimeException('Unable to initialize shared-memory tag generations.');
         }
 
@@ -499,7 +460,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     private function loadStore(): array
     {
         if (!shm_has_var($this->segment, self::VAR_ID)) {
-            return [];
+            return [self::OWNER_KEY => $this->ownerIdentity()];
         }
 
         $store = shm_get_var($this->segment, self::VAR_ID);
@@ -580,12 +541,25 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
     }
 
     /**
-     * @param array $store The store argument.
-     * @phpstan-param array<string, string> $store
+     * @param array<string, string> $store
+     * @param array<string, string>|null $previous
+     * @throws RuntimeException
      */
-    private function store(array $store): bool
+    private function store(array $store, ?array $previous = null): bool
     {
-        return shm_put_var($this->segment, self::VAR_ID, $store);
+        $saved = false;
+
+        try {
+            $saved = shm_put_var($this->segment, self::VAR_ID, $store);
+        } finally {
+            // shm_put_var can remove the old value before rejecting a larger one.
+            if (!$saved && $previous !== null && !shm_has_var($this->segment, self::VAR_ID)
+                && !shm_put_var($this->segment, self::VAR_ID, $previous)) {
+                throw new RuntimeException('Unable to restore the previous shared-memory cache.');
+            }
+        }
+
+        return $saved;
     }
 
     /**
@@ -595,7 +569,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
      */
     private function updateStore(array $records, array $expired): bool
     {
-        $store = $this->loadStore();
+        $previous = $store = $this->loadStore();
         foreach ($expired as $key) {
             unset($store[$key]);
         }
@@ -603,7 +577,7 @@ final class SharedMemoryCacheAdapter extends AbstractCacheAdapter implements Ato
             $store[$key] = $blob;
         }
 
-        return $this->store($store);
+        return $this->store($store, $previous);
     }
 
     /**

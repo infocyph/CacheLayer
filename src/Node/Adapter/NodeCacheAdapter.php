@@ -23,6 +23,8 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
 
     private bool $l1Readable = true;
 
+    private int $l1Version = 0;
+
     public function __construct(
         private readonly ?InternalCachePoolInterface $l1,
         private readonly NodeSqliteCacheAdapter $l2,
@@ -50,6 +52,12 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         }
     }
 
+    /** @internal */
+    public function atomicAuthority(): ?AtomicCachePoolInterface
+    {
+        return $this->l1 === null ? $this->l2 : null;
+    }
+
     /**
      * @throws Throwable
      */
@@ -57,12 +65,11 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
     public function clear(): bool
     {
         $l2 = $this->attempt(fn(): bool => $this->l2->clear(), false, 'l2_failure');
+        $version = ++$this->l1Version;
         $l1 = $this->l1 === null || !$this->l1Readable
             || $this->attempt(fn(): bool => $this->l1->clear(), false, 'l1_failure');
-        if (!$l1) {
-            $this->disableL1();
-        }
-        $this->deferred = [];
+        $this->checkL1Update($l1, $version);
+        $this->clearDeferred();
 
         return $l2 && $l1;
     }
@@ -103,11 +110,10 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
     {
         $this->discardDeferredKey($key);
         $l2 = $this->attempt(fn(): bool => $this->l2->deleteItem($key), false, 'l2_failure');
+        $version = ++$this->l1Version;
         $l1 = $this->l1 === null || !$this->l1Readable
             || $this->attempt(fn(): bool => $this->l1->deleteItem($key), false, 'l1_failure');
-        if (!$l1) {
-            $this->disableL1();
-        }
+        $this->checkL1Update($l1, $version);
 
         return $l2 && $l1;
     }
@@ -121,13 +127,18 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
     {
         $this->discardDeferredKeys($keys);
         $l2 = $this->attempt(fn(): bool => $this->l2->deleteItems($keys), false, 'l2_failure');
+        $version = ++$this->l1Version;
         $l1 = $this->l1 === null || !$this->l1Readable
             || $this->attempt(fn(): bool => $this->l1->deleteItems($keys), false, 'l1_failure');
-        if (!$l1) {
-            $this->disableL1();
-        }
+        $this->checkL1Update($l1, $version);
 
         return $l2 && $l1;
+    }
+
+    /** @internal */
+    public function fencedAuthority(): ?NodeSqliteCacheAdapter
+    {
+        return $this->supportsAtomicCache() ? $this->l2 : null;
     }
 
     /**
@@ -152,6 +163,7 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
             }
         }
 
+        $version = $this->l1Version;
         $l2 = $this->attempt(
             fn(): CacheItemInterface => $this->l2->getItem($key),
             $this->genericMiss($key),
@@ -162,9 +174,8 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         }
 
         $item = $this->copyAtomicItem($l2);
-        if ($this->l1 !== null && $this->l1Readable
-            && !$this->saveOneInto($this->l1, $item, 'l1_failure')) {
-            $this->disableL1();
+        if ($this->l1 !== null && $this->l1Readable && $this->l1Version === $version) {
+            $this->checkL1Update($this->saveOneInto($this->l1, $item, 'l1_failure'), $version);
         }
 
         return $item;
@@ -186,26 +197,18 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
             return $cached;
         }
 
+        $version = $this->l1Version;
         $loaded = $this->attempt(
             fn(): array => $this->l2->getTagGenerations($missing),
-            $this->freshGenerations($missing),
+            self::newTagGenerations($missing),
             'l2_failure',
         );
-        if ($this->l1Readable && $this->l1 instanceof TagGenerationCacheInterface
-            && !$this->attempt(fn(): bool => $this->l1->storeTagGenerations($loaded), false, 'l1_failure')) {
-            $this->disableL1();
+        if ($this->l1Readable && $this->l1 instanceof TagGenerationCacheInterface && $this->l1Version === $version) {
+            $stored = $this->attempt(fn(): bool => $this->l1->storeTagGenerations($loaded), false, 'l1_failure');
+            $this->checkL1Update($stored, $version);
         }
 
         return $cached + $loaded;
-    }
-
-    /**
-     * @throws Throwable
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
     }
 
     public function isAuthoritative(): bool
@@ -222,13 +225,14 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
     public function multiFetch(array $keys): array
     {
         [$results, $misses] = $this->readL1($keys);
+        $version = $this->l1Version;
         $promote = $this->readL2($misses, $results);
 
-        if ($promote !== [] && $this->l1 !== null && $this->l1Readable) {
-            if ($this->saveInto($this->l1, $promote, 'l1_failure')) {
+        if ($promote !== [] && $this->l1 !== null && $this->l1Readable && $this->l1Version === $version) {
+            $stored = $this->saveInto($this->l1, $promote, 'l1_failure');
+            $this->checkL1Update($stored, $version);
+            if ($stored && $this->l1Readable) {
                 $this->metric('l2_batch_promote', count($promote));
-            } else {
-                $this->disableL1();
             }
         }
 
@@ -259,6 +263,7 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
     public function rotateTagGenerations(array $tags): bool
     {
         $l2 = $this->attempt(fn(): bool => $this->l2->rotateTagGenerations($tags), false, 'l2_failure');
+        $version = ++$this->l1Version;
         if (!$l2 || !$this->l1Readable || !($this->l1 instanceof TagGenerationCacheInterface)) {
             return $l2;
         }
@@ -267,9 +272,7 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         $generations = $this->attempt(fn(): array => $this->l2->getTagGenerations($tags), [], 'l2_failure');
         $stored = $generations !== []
             && $this->attempt(fn(): bool => $this->l1->storeTagGenerations($generations), false, 'l1_failure');
-        if (!$fenced || !$stored) {
-            $this->disableL1();
-        }
+        $this->checkL1Update($fenced && $stored, $version);
 
         return $fenced && $stored;
     }
@@ -293,10 +296,9 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
             return true;
         }
 
+        $version = ++$this->l1Version;
         $l1Stored = $this->saveOneInto($this->l1, $item, 'l1_failure');
-        if (!$l1Stored) {
-            $this->disableL1();
-        }
+        $this->checkL1Update($l1Stored, $version);
 
         return $l1Stored;
     }
@@ -323,10 +325,9 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
             return true;
         }
 
+        $version = ++$this->l1Version;
         $l1Stored = $this->saveInto($this->l1, $items, 'l1_failure');
-        if (!$l1Stored) {
-            $this->disableL1();
-        }
+        $this->checkL1Update($l1Stored, $version);
 
         return $l1Stored;
     }
@@ -345,21 +346,15 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
             return true;
         }
 
+        $version = ++$this->l1Version;
         $stored = $this->attempt(
             fn(): bool => $this->l1->storeTagGenerations($generations),
             false,
             'l1_failure',
         );
-        if (!$stored) {
-            $this->disableL1();
-        }
+        $this->checkL1Update($stored, $version);
 
         return $stored;
-    }
-
-    private function atomicAuthority(): ?AtomicCachePoolInterface
-    {
-        return $this->l1 === null ? $this->l2 : null;
     }
 
     /**
@@ -384,9 +379,18 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         }
     }
 
-    private function disableL1(): void
+    private function checkL1Update(bool $successful, int $version): void
     {
-        if (!$this->l1Readable) {
+        if ($this->l1Version !== $version) {
+            $this->disableL1(flushAgain: true);
+        } elseif (!$successful) {
+            $this->disableL1();
+        }
+    }
+
+    private function disableL1(bool $flushAgain = false): void
+    {
+        if (!$this->l1Readable && !$flushAgain) {
             return;
         }
 
@@ -397,20 +401,6 @@ final class NodeCacheAdapter extends AbstractCacheAdapter implements Conditional
         } catch (Throwable) {
             $this->metric('l1_clear_failure');
         }
-    }
-
-    /**
-     * @param list<string> $tags
-     * @return array<int|string, string>
-     */
-    private function freshGenerations(array $tags): array
-    {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $generations;
     }
 
     private function metric(string $name, int $amount = 1): void

@@ -15,7 +15,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
 {
     use ScyllaAtomicOperations;
 
-    private const int WRITE_BATCH_SIZE = 50;
+    private const int BATCH_SIZE = 50;
 
     private readonly string $metadataTable;
 
@@ -74,7 +74,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
                 [$this->ns, $bucket],
             );
         }
-        $this->deferred = [];
+        $this->clearDeferred();
 
         return true;
     }
@@ -95,7 +95,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         }
         $this->executeCql(
             "DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey = ?",
-            [$this->ns, $this->bucket($key), $this->mapData($key)],
+            [$this->ns, CacheInput::bucket($key, $this->bucketCount), $this->mapData($key)],
         );
 
         return true;
@@ -116,7 +116,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         if ($this->atomicMode) {
             return array_all($keys, $this->deleteItem(...));
         }
-        foreach ($this->groupByBucket($keys) as $bucket => $group) {
+        foreach ($this->bucketBatches($keys) as $bucket => $group) {
             $marks = implode(',', array_fill(0, count($group), '?'));
             $this->executeCql(
                 "DELETE FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey IN ({$marks})",
@@ -136,25 +136,21 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
     {
         $row = $this->firstRow(
             "SELECT payload, expires FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ? AND ckey = ? LIMIT 1",
-            [$this->ns, $this->bucket($key), $this->mapData($key)],
+            [$this->ns, CacheInput::bucket($key, $this->bucketCount), $this->mapData($key)],
         );
 
         if ($row === null) {
             return $this->genericMiss($key);
         }
 
-        $expiresAt = ScyllaValueNormalizer::expiry($row['expires'] ?? null);
+        $expiresAt = AdapterValueNormalizer::scyllaExpiry($row['expires'] ?? null);
         if ($expiresAt !== null && $expiresAt <= time()) {
             return $this->genericMiss($key);
         }
 
-        $payload = ScyllaValueNormalizer::string($row['payload'] ?? null);
+        $payload = AdapterValueNormalizer::scyllaString($row['payload'] ?? null);
 
-        return $this->genericFromBlobWithInvalidator(
-            $key,
-            $payload,
-            static fn(): bool => true,
-        );
+        return $this->genericFromStateBlob($key, $payload ?? false);
     }
 
     /**
@@ -174,7 +170,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
             $this->executeCql(
                 "INSERT INTO {$this->metadataTable} (ns, bucket, tag, generation) "
                 . 'VALUES (?, ?, ?, ?) IF NOT EXISTS',
-                [$this->ns, $this->bucket($tag), $tag, self::newGeneration()],
+                [$this->ns, CacheInput::bucket($tag, $this->bucketCount), $tag, self::newGeneration()],
             );
         }
 
@@ -189,26 +185,17 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
     }
 
     /**
-     * @throws RuntimeException
-     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
-     */
-    #[\Override]
-    public function hasItem(string $key): bool
-    {
-        return $this->getItem($key)->isHit();
-    }
-
-    /**
      * @param array $keys The keys argument.
      * @phpstan-param list<string> $keys
      * @phpstan-return array<string, CacheItem>
      * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     #[\Override]
     public function multiFetch(array $keys): array
     {
         $items = [];
-        foreach ($this->groupByBucket($keys) as $bucket => $group) {
+        foreach ($this->bucketBatches($keys) as $bucket => $group) {
             $items += $this->fetchBucketItems($bucket, $group);
         }
 
@@ -224,7 +211,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
     public function readTagGenerations(array $tags): array
     {
         $generations = [];
-        foreach ($this->groupByBucket($tags) as $bucket => $group) {
+        foreach ($this->bucketBatches($tags) as $bucket => $group) {
             $marks = implode(',', array_fill(0, count($group), '?'));
             $rows = $this->queryRows(
                 "SELECT tag, generation FROM {$this->metadataTable} "
@@ -232,8 +219,8 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
                 [$this->ns, $bucket, ...$group],
             );
             foreach ($rows as $row) {
-                $tag = ScyllaValueNormalizer::string($row['tag'] ?? null);
-                $generation = ScyllaValueNormalizer::string($row['generation'] ?? null);
+                $tag = AdapterValueNormalizer::scyllaString($row['tag'] ?? null);
+                $generation = AdapterValueNormalizer::scyllaString($row['generation'] ?? null);
                 $generation = self::normalizeGeneration($generation);
                 if ($tag !== null && $generation !== null) {
                     $generations[$tag] = $generation;
@@ -251,12 +238,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        $generations = [];
-        foreach ($tags as $tag) {
-            $generations[$tag] = self::newGeneration();
-        }
-
-        return $this->storeTagGenerations($generations);
+        return $this->storeTagGenerations(self::newTagGenerations($tags));
     }
 
     /**
@@ -275,7 +257,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
                 . 'VALUES (?, ?, ?, ?, ?)';
             $arguments = [
                 $this->ns,
-                $this->bucket($saveItem->getKey()),
+                CacheInput::bucket($saveItem->getKey(), $this->bucketCount),
                 $this->mapData($saveItem->getKey()),
                 OptionalCassandra::blob($this->encodeItem($saveItem, $expires['expiresAt'])),
                 OptionalCassandra::bigint($expires['expiresAt']),
@@ -315,7 +297,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
 
                 continue;
             }
-            $active[$this->bucket($item->getKey())][] = [
+            $active[CacheInput::bucket($item->getKey(), $this->bucketCount)][] = [
                 $item,
                 $expiration['expiresAt'],
                 $expiration['ttl'],
@@ -325,7 +307,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
             return false;
         }
         foreach ($active as $bucket => $group) {
-            foreach (array_chunk($group, self::WRITE_BATCH_SIZE) as $chunk) {
+            foreach (array_chunk($group, self::BATCH_SIZE) as $chunk) {
                 $this->saveBucket($bucket, $chunk);
             }
         }
@@ -347,7 +329,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
             }
             $this->executeCql(
                 "INSERT INTO {$this->metadataTable} (ns, bucket, tag, generation) VALUES (?, ?, ?, ?)",
-                [$this->ns, $this->bucket($tag), $tag, strtolower($generation)],
+                [$this->ns, CacheInput::bucket($tag, $this->bucketCount), $tag, strtolower($generation)],
             );
         }
 
@@ -366,9 +348,17 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         return $value;
     }
 
-    private function bucket(string $key): int
+    /**
+     * @param list<string> $keys
+     * @return \Generator<int, list<string>>
+     */
+    private function bucketBatches(array $keys): \Generator
     {
-        return hexdec(substr(hash('xxh3', $key), 0, 8)) % $this->bucketCount;
+        foreach (CacheInput::groupByBucket($keys, $this->bucketCount) as $bucket => $group) {
+            foreach (array_chunk($group, self::BATCH_SIZE) as $batch) {
+                yield $bucket => $batch;
+            }
+        }
     }
 
     /**
@@ -447,6 +437,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
      * @param list<string> $keys
      * @return array<string, CacheItem>
      * @throws RuntimeException
+     * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
     private function fetchBucketItems(int $bucket, array $keys): array
     {
@@ -458,7 +449,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         );
         $byKey = [];
         foreach ($rows as $row) {
-            $physical = ScyllaValueNormalizer::string($row['ckey'] ?? null);
+            $physical = AdapterValueNormalizer::scyllaString($row['ckey'] ?? null);
             if ($physical !== null) {
                 $byKey[$physical] = $row;
             }
@@ -467,11 +458,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         $items = [];
         foreach ($keys as $key) {
             $row = $byKey[$this->mapData($key)] ?? null;
-            $payload = is_array($row) ? ScyllaValueNormalizer::string($row['payload'] ?? null) : null;
-            $record = $payload === null ? null : $this->decodeRecordFromBlob($payload, $key);
-            $items[$key] = $record === null
-                ? $this->genericMiss($key)
-                : $this->genericItemFromRecord($key, $record);
+            $items[$key] = $this->genericFromStateBlob($key, $row === null ? null : (AdapterValueNormalizer::scyllaString($row['payload'] ?? null) ?? false));
         }
 
         return $items;
@@ -491,20 +478,6 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         }
 
         return null;
-    }
-
-    /**
-     * @param list<string> $keys
-     * @return array<int, list<string>>
-     */
-    private function groupByBucket(array $keys): array
-    {
-        $groups = [];
-        foreach ($keys as $key) {
-            $groups[$this->bucket($key)][] = $key;
-        }
-
-        return $groups;
     }
 
     private function mapData(string $key): string

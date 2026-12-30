@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Tests\Cache;
 
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
 use Infocyph\CacheLayer\Cache\Adapter\PdoCacheAdapter;
 use Infocyph\CacheLayer\Cache\Adapter\PdoCacheSchema;
 use Infocyph\CacheLayer\Cache\Cache;
+use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Lock\PdoLockProvider;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Tests\Support\CacheFixture;
 use PDO;
 use PDOException;
 use RuntimeException;
 use Throwable;
 
-if (! in_array('pgsql', PDO::getAvailableDrivers(), true)) {
+if (!in_array('pgsql', PDO::getAvailableDrivers(), true)) {
     throw new RuntimeException('PDO PostgreSQL is required for the configured cache test matrix.');
 }
 
@@ -44,6 +47,40 @@ afterEach(function () use (&$pdopgsqlFixtureCache): void {
 test('pdo adapter set and get on pgsql', function () use (&$pdopgsqlFixtureCache): void {
     expect($pdopgsqlFixtureCache->set('alpha', 11))->toBeTrue()
         ->and($pdopgsqlFixtureCache->get('alpha'))->toBe(11);
+});
+
+test('PostgreSQL bounds streamed payload reads and preserves strict state and expiration', function () use ($dsn, $user, $pass): void {
+    $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $probe = $pdo->query("SELECT decode(repeat('61', 1024), 'hex')");
+    if ($probe === false) {
+        throw new RuntimeException('Unable to read PostgreSQL binary fixture.');
+    }
+    expect(AdapterValueNormalizer::pdoPayload($probe->fetchColumn(), 256))->toBe(str_repeat('a', 257));
+    $probe->closeCursor();
+
+    $namespace = 'pg-stream-' . bin2hex(random_bytes(5));
+    $integrityKey = random_bytes(32);
+    $writer = Cache::pdo($namespace, pdo: $pdo, options: new CacheOptions(integrityKey: $integrityKey, failOpen: false));
+    $reader = Cache::pdo($namespace, pdo: $pdo, options: new CacheOptions(
+        integrityKey: $integrityKey,
+        maxPayloadBytes: 512,
+        failOpen: false,
+    ));
+    $atomic = $reader->atomic() ?? throw new RuntimeException('Expected PostgreSQL atomic capability.');
+    $value = str_repeat('stored', 1000);
+
+    try {
+        expect($writer->set('record', $value))->toBeTrue()
+            ->and(fn(): mixed => $reader->get('record'))->toThrow(CacheBackendException::class)
+            ->and(fn(): mixed => $atomic->getAndDelete('record'))->toThrow(CacheBackendException::class)
+            ->and($writer->get('record'))->toBe($value);
+
+        $expire = $pdo->prepare("UPDATE cachelayer_entries SET expires = ? WHERE namespace = ? AND kind = 'data' AND cache_key = ?");
+        expect($expire->execute([time() - 1, $namespace, 'record']))->toBeTrue()
+            ->and($reader->get('record', 'expired'))->toBe('expired');
+    } finally {
+        $writer->clear();
+    }
 });
 
 test('pdo adapter ttl expiry on pgsql', function () use (&$pdopgsqlFixtureCache): void {
@@ -83,7 +120,6 @@ test('PostgreSQL advisory locks accept native PDO booleans and release ownership
     $contender->release($replacement);
 });
 
-
 test('PostgreSQL bulk preserves binary, null, false, zero and misses', function () use (&$pdopgsqlFixtureCache): void {
     $values = ['nil' => null, 'zero' => 0, 'false' => false, 'binary' => "a\0\xffb"];
     expect($pdopgsqlFixtureCache->setMultiple($values, 600))->toBeTrue()
@@ -110,12 +146,12 @@ test('PostgreSQL atomic writes preserve binary payloads', function () use (&$pdo
         ->and($pdopgsqlFixtureCache->has('binary-atomic'))->toBeFalse();
 });
 
-
 test('PostgreSQL schema aliases share the same transaction lock', function () use ($dsn, $user, $pass): void {
     $holder = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $peer = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 
     $holder->beginTransaction();
+
     try {
         PdoCacheSchema::install($holder, 'CacheLayer_Entries');
         expect($holder->inTransaction())->toBeTrue();
@@ -132,6 +168,7 @@ test('PostgreSQL schema aliases share the same transaction lock', function () us
 test('PostgreSQL independent workers initialize a fresh schema with mixed spelling and elect one atomic winner', function () use ($dsn, $user, $pass): void {
     $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $pdo->exec('DROP TABLE IF EXISTS cachelayer_schema_race');
+
     try {
         $results = \Infocyph\CacheLayer\Tests\Support\CacheFixture::cacheRace([
             'backend' => 'pdo', 'operation' => 'insert', 'namespace' => 'schema-race',
@@ -147,7 +184,6 @@ test('PostgreSQL independent workers initialize a fresh schema with mixed spelli
         $pdo->exec('DROP TABLE IF EXISTS cachelayer_schema_race');
     }
 });
-
 
 test('PostgreSQL independent conditional inserts elect one winner on existing schema', function (bool $expired, string $isolation) use ($dsn, $user, $pass): void {
     $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -223,6 +259,7 @@ test('PostgreSQL atomic operations recover only from bounded transaction aborts'
     } else {
         try {
             $adapter->atomicSetIfAbsent($item);
+
             throw new RuntimeException('Expected PostgreSQL transaction failure.');
         } catch (PDOException $failure) {
             expect($failure->errorInfo[0] ?? null)->toBe($key === 'permanent' ? '23514' : '40001');
@@ -261,6 +298,7 @@ test('PostgreSQL native advisory lock is released on session loss', function () 
     $statement->closeCursor();
 
     $replacement = $contender->acquire($key, 2.0);
+
     try {
         expect($replacement)->not->toBeNull()
             ->and($holder->refresh($handle, 30.0))->toBeFalse();
@@ -271,13 +309,13 @@ test('PostgreSQL native advisory lock is released on session loss', function () 
     }
 });
 
-
 test('PostgreSQL native locks reject same-session reentry and detect external unlock', function () use ($dsn, $user, $pass): void {
     $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $holder = PdoLockProvider::strict($pdo);
     $peer = PdoLockProvider::strict($pdo);
     $key = 'pgsql-session-' . bin2hex(random_bytes(8));
     $handle = $holder->acquire($key, 0.0);
+
     try {
         expect($handle)->not->toBeNull()
             ->and($peer->acquire($key, 0.0))->toBeNull()
@@ -288,6 +326,7 @@ test('PostgreSQL native locks reject same-session reentry and detect external un
         $holder->release($handle);
     }
     $replacement = $peer->acquire($key, 0.0);
+
     try {
         expect($replacement)->not->toBeNull()
             ->and($holder->refresh($handle, 30.0))->toBeFalse();
