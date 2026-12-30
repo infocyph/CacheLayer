@@ -29,11 +29,9 @@ final class BoundedArrayStore
      */
     public static function expiredKeys(array &$deadlines, int $limit = 16): array
     {
-        $limit = min($limit, count($deadlines));
         $now = time();
         $expired = [];
-        for ($remaining = $limit; $remaining > 0 && ($key = array_key_first($deadlines)) !== null; --$remaining) {
-            $deadline = $deadlines[$key];
+        foreach (array_slice($deadlines, 0, $limit, true) as $key => $deadline) {
             unset($deadlines[$key]);
             if ($deadline <= $now) {
                 $expired[] = $key;

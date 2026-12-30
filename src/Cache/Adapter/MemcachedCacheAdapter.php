@@ -7,6 +7,7 @@ namespace Infocyph\CacheLayer\Cache\Adapter;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Support\MemcachedValueGuard;
 use Psr\Cache\CacheItemInterface;
 use RuntimeException;
@@ -66,12 +67,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             return false;
         }
 
-        $blob = $extended['value'];
-        if ($blob === self::ATOMIC_TOMBSTONE) {
-            return false;
-        }
-
-        $record = $this->decodeRecordFromBlob($blob, $key);
+        $record = $this->decodeCacheBlob($extended['value'], $key);
         if (!$record instanceof CacheRecord
             || $record->namespaceGeneration !== $this->namespaceGeneration()
             || $record->tags !== []
@@ -105,11 +101,11 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
 
         $mapped = $this->mapData($key);
         $extended = $this->extendedGet($mapped);
-        if ($extended === null || $extended['value'] === self::ATOMIC_TOMBSTONE) {
+        if ($extended === null) {
             return $this->genericMiss($key);
         }
 
-        $record = $this->decodeRecordFromBlob($extended['value'], $key);
+        $record = $this->decodeCacheBlob($extended['value'], $key);
         if (!$record instanceof CacheRecord
             || $record->namespaceGeneration !== $this->namespaceGeneration()
             || !$this->tagSnapshotIsCurrent($record->tags)) {
@@ -157,10 +153,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             return $this->atomicMutationResult($this->client->add($mapped, $blob, MemcachedValueGuard::expiration($ttl)));
         }
 
-        $current = $extended['value'];
-        $record = $current === self::ATOMIC_TOMBSTONE
-            ? null
-            : $this->decodeRecordFromBlob($current, $item->getKey());
+        $record = $this->decodeCacheBlob($extended['value'], $item->getKey());
         if ($record instanceof CacheRecord
             && $record->namespaceGeneration === $this->namespaceGeneration()
             && $this->tagSnapshotIsCurrent($record->tags)) {
@@ -185,7 +178,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
         $this->discardDeferredKey($key);
         $this->client->delete($this->mapData($key));
 
-        return $this->deleteResultSucceeded();
+        return $this->resultSucceededOrMissing();
     }
 
     /** @param array<array-key, string> $keys */
@@ -200,7 +193,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
 
         $this->client->deleteMulti(array_map($this->mapData(...), $keys));
 
-        return $this->deleteResultSucceeded();
+        return $this->resultSucceededOrMissing();
     }
 
     public function getClient(): \Memcached
@@ -216,18 +209,14 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
     public function getItem(string $key): CacheItem
     {
         $mapped = $this->mapData($key);
-        $stored = $this->client->getMulti([$this->generationKey(), $mapped]);
-        $stored = is_array($stored) ? $stored : [];
+        $stored = $this->readMulti([$this->generationKey(), $mapped]);
         $generation = $this->namespaceGeneration($stored[$this->generationKey()] ?? null);
         $blob = $stored[$mapped] ?? null;
-        if ($blob === self::ATOMIC_TOMBSTONE) {
-            return $this->genericMiss($key);
-        }
-        $record = is_string($blob) ? $this->decodeRecordFromBlob($blob, $key) : null;
+        $record = $this->decodeCacheBlob($blob, $key);
         if ($record !== null && $record->namespaceGeneration === $generation) {
             return $this->genericItemFromRecord($key, $record);
         }
-        if (is_string($blob)) {
+        if (is_string($blob) && $blob !== self::ATOMIC_TOMBSTONE) {
             MemcachedValueGuard::replaceIfUnchanged(
                 $this->client,
                 $mapped,
@@ -251,8 +240,7 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
         if ($tags === []) {
             return [];
         }
-        $stored = $this->client->getMulti(array_map($this->mapTag(...), $tags));
-        $stored = is_array($stored) ? $stored : [];
+        $stored = $this->readMulti(array_map($this->mapTag(...), $tags));
         $generations = [];
         foreach ($tags as $tag) {
             $key = $this->mapTag($tag);
@@ -279,23 +267,19 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
         foreach ($keys as $key) {
             $physical[] = $this->mapData($key);
         }
-        $stored = $this->client->getMulti($physical, \Memcached::GET_PRESERVE_ORDER);
-        $stored = is_array($stored) ? $stored : [];
+        $stored = $this->readMulti($physical, \Memcached::GET_PRESERVE_ORDER);
         $generation = $this->namespaceGeneration($stored[$this->generationKey()] ?? null);
         $items = [];
         $stale = [];
         foreach ($keys as $key) {
             $mapped = $this->mapData($key);
             $blob = $stored[$mapped] ?? null;
-            if (!is_string($blob) || $blob === self::ATOMIC_TOMBSTONE) {
-                $items[$key] = $this->genericMiss($key);
-
-                continue;
-            }
-            $record = $this->decodeRecordFromBlob($blob, $key);
+            $record = $this->decodeCacheBlob($blob, $key);
             if ($record === null || $record->namespaceGeneration !== $generation) {
                 $items[$key] = $this->genericMiss($key);
-                $stale[] = [$mapped, $blob];
+                if (is_string($blob) && $blob !== self::ATOMIC_TOMBSTONE) {
+                    $stale[] = [$mapped, $blob];
+                }
 
                 continue;
             }
@@ -407,13 +391,21 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
         throw new RuntimeException('Memcached atomic mutation failed or has an unknown outcome.');
     }
 
-    private function deleteResultSucceeded(): bool
+    /** @throws CacheBackendException */
+    private function decodeCacheBlob(mixed $blob, string $key): ?CacheRecord
     {
-        return in_array(
-            $this->client->getResultCode(),
-            [\Memcached::RES_SUCCESS, \Memcached::RES_NOTFOUND],
-            true,
-        );
+        if ($blob === null || $blob === self::ATOMIC_TOMBSTONE) {
+            return null;
+        }
+        if (!is_string($blob)) {
+            if ($this->requiresValidRecords) {
+                throw new CacheBackendException('The stored Memcached record was rejected.');
+            }
+
+            return null;
+        }
+
+        return $this->decodeStateRecord($blob, $key);
     }
 
     /**
@@ -490,6 +482,30 @@ final class MemcachedCacheAdapter extends AbstractCacheAdapter implements Atomic
             $this->generationKey(),
             $value,
             'Unable to initialize Memcached namespace generation.',
+        );
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<array-key, mixed>
+     * @throws RuntimeException
+     */
+    private function readMulti(array $keys, int $flags = 0): array
+    {
+        $stored = $this->client->getMulti($keys, $flags);
+        if ($this->strictBackendErrors && (!is_array($stored) || !$this->resultSucceededOrMissing())) {
+            throw new RuntimeException('Memcached read failed.');
+        }
+
+        return is_array($stored) ? $stored : [];
+    }
+
+    private function resultSucceededOrMissing(): bool
+    {
+        return in_array(
+            $this->client->getResultCode(),
+            [\Memcached::RES_SUCCESS, \Memcached::RES_NOTFOUND],
+            true,
         );
     }
 

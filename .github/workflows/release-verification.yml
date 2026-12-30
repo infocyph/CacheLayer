@@ -208,32 +208,43 @@ jobs:
           extensions: redis
           coverage: none
       - run: composer install --no-dev --no-interaction --prefer-dist --no-progress --classmap-authoritative
-      - name: Start three-node Redis Cluster
+      - name: Start three Redis primaries and one replica
         shell: bash
         run: |
           set -euo pipefail
-          for port in 7001 7002 7003; do
-            docker run -d --name "cachelayer-redis-$port" --network host redis:8.10-alpine redis-server --port "$port" --cluster-enabled yes --cluster-config-file "nodes-$port.conf" --cluster-node-timeout 5000 --cluster-announce-ip 127.0.0.1 --cluster-announce-port "$port" --cluster-announce-bus-port "$((port + 10000))" --appendonly no --protected-mode no
+          for port in 7001 7002 7003 7004; do
+            docker run -d --name "cachelayer-redis-$port" --network host redis:8.10-alpine redis-server --bind 127.0.0.1 --port "$port" --cluster-enabled yes --cluster-config-file "nodes-$port.conf" --cluster-node-timeout 5000 --cluster-announce-ip 127.0.0.1 --cluster-announce-port "$port" --cluster-announce-bus-port "$((port + 10000))" --appendonly no --protected-mode no
           done
-          for attempt in {1..60}; do
-            if docker exec cachelayer-redis-7001 redis-cli -p 7001 ping | grep -q PONG; then break; fi
-            sleep 1
+          for port in 7001 7002 7003 7004; do
+            for attempt in {1..60}; do
+              if docker exec "cachelayer-redis-$port" redis-cli -p "$port" ping | grep -q PONG; then break; fi
+              sleep 1
+            done
+            docker exec "cachelayer-redis-$port" redis-cli -p "$port" ping | grep -q PONG
           done
           docker exec cachelayer-redis-7001 redis-cli --cluster create 127.0.0.1:7001 127.0.0.1:7002 127.0.0.1:7003 --cluster-replicas 0 --cluster-yes
+          primary=$(docker exec cachelayer-redis-7001 redis-cli -p 7001 cluster myid)
+          docker exec cachelayer-redis-7001 redis-cli --cluster add-node 127.0.0.1:7004 127.0.0.1:7001 --cluster-slave --cluster-master-id "$primary"
+          for port in 7001 7002 7003 7004; do
+            for attempt in {1..60}; do
+              if docker exec "cachelayer-redis-$port" redis-cli -p "$port" cluster info | tr -d '\r' | grep -q 'cluster_state:ok'; then break; fi
+              sleep 1
+            done
+            docker exec "cachelayer-redis-$port" redis-cli -p "$port" cluster info | tr -d '\r' | grep -q 'cluster_state:ok'
+          done
           for attempt in {1..60}; do
-            if docker exec cachelayer-redis-7001 redis-cli -c -p 7001 cluster info | tr -d '\r' | grep -q "cluster_state:ok"; then
-              break
-            fi
+            if docker exec cachelayer-redis-7004 redis-cli -p 7004 info replication | tr -d '\r' | grep -q 'master_link_status:up'; then break; fi
             sleep 1
           done
-          docker exec cachelayer-redis-7001 redis-cli -c -p 7001 cluster info | tr -d '\r' | grep -q "cluster_state:ok"
+          docker exec cachelayer-redis-7004 redis-cli -p 7004 info replication | tr -d '\r' | grep -q 'master_link_status:up'
       - name: Exercise CacheLayer against real Redis Cluster
         env:
           CACHELAYER_REDIS_CLUSTER_SEEDS: "127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003"
+          CACHELAYER_REDIS_CLUSTER_REPLICA_PORT: "7004"
         run: php -d error_reporting=E_ALL tools/release/redis-cluster-smoke.php
       - if: always()
         shell: bash
-        run: docker rm -f cachelayer-redis-7001 cachelayer-redis-7002 cachelayer-redis-7003 >/dev/null 2>&1 || true
+        run: docker rm -f cachelayer-redis-7001 cachelayer-redis-7002 cachelayer-redis-7003 cachelayer-redis-7004 >/dev/null 2>&1 || true
 
   scylla-cql:
     name: Real Scylla CQL - PHP ${{ matrix.php }}

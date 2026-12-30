@@ -42,6 +42,11 @@ final class CacheInput
         })();
     }
 
+    public static function bucket(string $key, int $bucketCount): int
+    {
+        return hexdec(substr(hash('xxh3', $key), 0, 8)) % $bucketCount;
+    }
+
     /** @throws CacheInvalidArgumentException */
     public static function expiryTimestamp(int $ttl, int $now): int
     {
@@ -51,6 +56,20 @@ final class CacheInput
         }
 
         return $now + $ttl;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<int, list<string>>
+     */
+    public static function groupByBucket(array $keys, int $bucketCount): array
+    {
+        $groups = [];
+        foreach ($keys as $key) {
+            $groups[self::bucket($key, $bucketCount)][] = $key;
+        }
+
+        return $groups;
     }
 
     public static function jitteredTtl(?int $ttl, ?int $percent): ?int

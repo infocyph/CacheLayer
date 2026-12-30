@@ -78,7 +78,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         $this->discardDeferredKeys($keys);
 
         return array_all(
-            $this->groupByBucket(array_values($keys)),
+            CacheInput::groupByBucket(array_values($keys), self::BUCKET_COUNT),
             fn(array $group, int $bucket): bool => $this->call('del', $this->bucketKeys($bucket, ':d:', $group)) !== false,
         );
     }
@@ -95,7 +95,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function getItem(string $key): CacheItem
     {
-        $bucket = $this->bucket($key);
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
         $values = $this->readBatch([$this->generationKey($bucket), $this->prefix($bucket) . ':d:' . $key]);
         $generation = $this->namespaceGeneration($bucket, $values[0] ?? null);
         $blob = $values[1] ?? null;
@@ -116,7 +116,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function getTagGenerations(array $tags): array
     {
         $generations = [];
-        foreach ($this->groupByBucket($tags) as $bucket => $group) {
+        foreach (CacheInput::groupByBucket($tags, self::BUCKET_COUNT) as $bucket => $group) {
             $physical = $this->bucketKeys($bucket, ':m:tag:', $group);
             $values = $this->readBatch($physical);
             foreach ($group as $index => $tag) {
@@ -141,7 +141,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     public function multiFetch(array $keys): array
     {
         $items = [];
-        foreach ($this->groupByBucket($keys) as $bucket => $group) {
+        foreach (CacheInput::groupByBucket($keys, self::BUCKET_COUNT) as $bucket => $group) {
             $items += $this->fetchBucket($bucket, $group);
         }
 
@@ -157,7 +157,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     #[\Override]
     public function rotateTagGenerations(array $tags): bool
     {
-        foreach ($this->groupByBucket($tags) as $bucket => $group) {
+        foreach (CacheInput::groupByBucket($tags, self::BUCKET_COUNT) as $bucket => $group) {
             $prefix = $this->prefix($bucket) . ':m:tag:';
             $generations = [];
             foreach ($group as $tag) {
@@ -187,7 +187,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
             return $this->deleteItem($item->getKey());
         }
         $key = $item->getKey();
-        $bucket = $this->bucket($key);
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
         $physical = $this->prefix($bucket) . ':d:' . $key;
         $generation = $this->namespaceGeneration($bucket);
         $blob = $this->encodeItem($item, $expiration['expiresAt'], $generation);
@@ -214,11 +214,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
             $this->groupItemsByBucket($items),
             fn(array $group, int $bucket): bool => $this->saveBucket($bucket, $group),
         );
-    }
-
-    private function bucket(string $key): int
-    {
-        return hexdec(substr(hash('xxh3', $key), 0, 8)) % self::BUCKET_COUNT;
     }
 
     /**
@@ -249,6 +244,17 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
         }
 
         return $callable(...$arguments);
+    }
+
+    /**
+     * @param list<string> $arguments
+     * @throws RuntimeException
+     */
+    private function evaluateScript(string $script, array $arguments, int $numKeys): mixed
+    {
+        return $this->cluster instanceof \RedisCluster
+            ? RedisValueGuard::evaluateScript($this->cluster, $script, $arguments, $numKeys, $this->options()->redisScriptCache)
+            : $this->call('eval', $script, $arguments, $numKeys);
     }
 
     /**
@@ -287,20 +293,6 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     }
 
     /**
-     * @param list<string> $keys
-     * @return array<int, list<string>>
-     */
-    private function groupByBucket(array $keys): array
-    {
-        $groups = [];
-        foreach ($keys as $key) {
-            $groups[$this->bucket($key)][] = $key;
-        }
-
-        return $groups;
-    }
-
-    /**
      * @param array<string, CacheItemInterface> $items
      * @return array<int, list<CacheItemInterface>>
      */
@@ -308,7 +300,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     {
         $groups = [];
         foreach ($items as $item) {
-            $groups[$this->bucket($item->getKey())][] = $item;
+            $groups[CacheInput::bucket($item->getKey(), self::BUCKET_COUNT)][] = $item;
         }
 
         return $groups;
@@ -337,7 +329,7 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
 
     private function mapData(string $key): string
     {
-        return $this->prefix($this->bucket($key)) . ':d:' . $key;
+        return $this->prefix(CacheInput::bucket($key, self::BUCKET_COUNT)) . ':d:' . $key;
     }
 
     /**
@@ -368,11 +360,14 @@ final class RedisClusterCacheAdapter extends AbstractCacheAdapter implements Ato
     private function readBatch(array $keys, bool $atomic = false): array
     {
         $count = count($keys);
-        if ($this->requiresValidRecords || ($atomic && $this->cluster instanceof \RedisCluster)) {
-            $this->assertAtomicMode();
-
+        $cluster = $this->cluster;
+        if ($cluster instanceof \RedisCluster && !$atomic && $this->strictBackendErrors
+            && !RedisValueGuard::usesImmediateRawCommands($cluster)) {
+            return array_map(static fn(string $key): mixed => RedisValueGuard::read($cluster, $key), $keys);
+        }
+        if ($this->requiresValidRecords || (($atomic || $this->strictBackendErrors) && $cluster instanceof \RedisCluster)) {
             return AdapterValueNormalizer::requireBatch(
-                $this->call('eval', RedisValueGuard::READ_STRING_BATCH_SCRIPT, $keys, $count),
+                $this->evaluateScript(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $keys, $count),
                 $count,
             );
         }

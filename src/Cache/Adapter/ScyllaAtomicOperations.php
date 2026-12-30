@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheRecord;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Support\OptionalCassandra;
@@ -131,7 +132,7 @@ trait ScyllaAtomicOperations
     /** @return list<int|string> */
     private function atomicIdentity(string $key): array
     {
-        return [$this->ns, $this->bucket($key), $this->mapData($key)];
+        return [$this->ns, CacheInput::bucket($key, $this->bucketCount), $this->mapData($key)];
     }
 
     /**

@@ -135,7 +135,7 @@ LUA;
     {
         $mapped = $this->map($key);
         $raw = AdapterValueNormalizer::nullableString(
-            $this->requiresValidRecords ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped),
+            $this->strictBackendErrors ? RedisValueGuard::read($this->redis, $mapped) : $this->redis->get($mapped),
         );
         if ($raw !== null) {
             $record = $this->decodeRecordFromBlob($raw, $key);
@@ -194,12 +194,16 @@ LUA;
         }
 
         $prefixed = array_map($this->map(...), $keys);
-        $rawVals = AdapterValueNormalizer::requireBatch(
-            $this->requiresValidRecords
-                ? $this->evaluateScript(RedisValueGuard::READ_STRING_BATCH_SCRIPT, $prefixed, count($prefixed))
-                : $this->redis->mget($prefixed),
-            count($keys),
-        );
+        $rawVals = match (true) {
+            !$this->strictBackendErrors => $this->redis->mget($prefixed),
+            RedisValueGuard::usesImmediateRawCommands($this->redis) => $this->evaluateScript(
+                RedisValueGuard::READ_STRING_BATCH_SCRIPT,
+                $prefixed,
+                count($prefixed),
+            ),
+            default => array_map(fn(string $key): mixed => RedisValueGuard::read($this->redis, $key), $prefixed),
+        };
+        $rawVals = AdapterValueNormalizer::requireBatch($rawVals, count($keys));
 
         $items = [];
         $stale = [];

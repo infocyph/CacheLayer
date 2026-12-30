@@ -22,7 +22,7 @@ MAX_THROUGHPUT_REGRESSION = 2.0
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("backend", choices=("memory", "redis", "node"))
+    parser.add_argument("backend", choices=("memory", "redis", "memcached", "node"))
     parser.add_argument("--reference", required=True, type=Path, help="Reference vendor/autoload.php")
     parser.add_argument("--candidate", required=True, type=Path, help="Candidate vendor/autoload.php")
     parser.add_argument("--cpus", required=True, nargs="+", type=int, help="One Linux CPU per worker")

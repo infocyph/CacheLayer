@@ -2,13 +2,25 @@
 
 declare(strict_types=1);
 
+namespace Infocyph\CacheLayer\Release;
+
+use ErrorException;
+use Fiber;
+use Infocyph\CacheLayer\Cache\Adapter\AdapterValueNormalizer;
+use Infocyph\CacheLayer\Cache\Adapter\RedisClusterCacheAdapter;
 use Infocyph\CacheLayer\Cache\AtomicCacheInterface;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Counter\AtomicCounters;
 use Infocyph\CacheLayer\Counter\Exception\AtomicCounterException;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
+use Infocyph\CacheLayer\Support\RedisValueGuard;
+use InvalidArgumentException;
+use Redis;
+use RedisCluster;
+use RuntimeException;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -60,7 +72,7 @@ $assert($cache->clear(), 'Redis Cluster namespace clear failed.');
 $assert($cache->get('key-1') === null, 'Redis Cluster clear did not rotate namespace generation.');
 
 $clusterClient = new RedisCluster(null, $seeds, 2.0, 2.0);
-$options = new CacheOptions(failOpen: false, integrityKey: random_bytes(32), rememberLockLeaseSeconds: 0.1);
+$options = new CacheOptions(failOpen: false, integrityKey: random_bytes(32), rememberLockLeaseSeconds: 0.1, redisScriptCache: true);
 $reader = Cache::redisCluster('release-cluster-fenced', client: $clusterClient, options: $options);
 $writer = Cache::redisCluster('release-cluster-fenced', $seeds, options: $options);
 $fencedAtomic = $writer->atomic() ?? throw new RuntimeException('Expected signed Redis Cluster atomic capability.');
@@ -101,6 +113,22 @@ $assert($owner->isSuspended(), 'Redis Cluster did not replace the expired resolv
 $old->resume('old');
 $owner->resume('live');
 $assert($reader->get($key) === 'live', 'A superseded Redis Cluster owner removed its replacement.');
+$physical = 'release-cluster-fenced:{release-cluster-fenced-18}:d:' . $key;
+$hash = AdapterValueNormalizer::nullableString($clusterClient->script($physical, 'LOAD', RedisValueGuard::READ_STRING_BATCH_SCRIPT))
+    ?? throw new RuntimeException('Could not obtain the server identifier for the cached script.');
+$assert($clusterClient->script($physical, 'FLUSH', 'SYNC') === true, 'Could not clear the test cluster script cache.');
+$assert($reader->get($key) === 'live', 'Redis Cluster did not recover a script after NOSCRIPT.');
+$existing = $clusterClient->script($physical, 'EXISTS', $hash);
+$assert(in_array($existing, [[true], [1]], true), 'Redis Cluster fallback did not re-cache the script at its slot owner.');
+$writer->delete($key);
+
+$assert($writer->setTagged($key, 'tagged', [$tag], 60), 'Redis Cluster tagged atomic fixture could not be written.');
+$assert(!$fencedAtomic->setIfAbsent($key, 'replacement', 60), 'Redis Cluster conditional insert replaced a live tagged value.');
+$assert(!$fencedAtomic->compareAndSet($key, 'tagged', 'replacement', 60), 'Redis Cluster comparison accepted a tagged value.');
+$assert($fencedAtomic->getAndDelete($key) === 'tagged', 'Redis Cluster did not consume a live tagged value.');
+$assert($writer->setTagged($key, 'tagged', [$tag], 60) && $writer->invalidateTag($tag), 'Failed to invalidate the tagged atomic fixture.');
+$assert($fencedAtomic->getAndDelete($key, 'missing') === 'missing', 'Redis Cluster consumed a stale tagged result.');
+$assert($fencedAtomic->setIfAbsent($key, 'replacement', 60), 'Redis Cluster could not claim the invalidated key.');
 $writer->delete($key);
 
 try {
@@ -123,8 +151,17 @@ try {
 }
 $unsigned->delete($key);
 
-$physical = 'release-cluster-fenced:{release-cluster-fenced-18}:d:' . $key;
 $clusterClient->lPush($physical, 'wrong-type');
+$strictUnsigned = Cache::redisCluster('release-cluster-fenced', $seeds, options: new CacheOptions(failOpen: false));
+foreach ([$strictUnsigned->get(...), static fn(string $key): iterable => $strictUnsigned->getMultiple([$key])] as $read) {
+    try {
+        $read($key);
+
+        throw new RuntimeException('Strict unsigned Redis Cluster cache accepted a wrong-type record.');
+    } catch (CacheBackendException) {
+        $assert($clusterClient->lIndex($physical, 0) === 'wrong-type', 'Strict Redis Cluster read modified a wrong-type record.');
+    }
+}
 
 try {
     $fencedAtomic->compareAndSet($key, 'missing', 'replacement');
@@ -182,5 +219,72 @@ try {
 }
 $assert($rejected, 'Redis Cluster counter treated a wrong-type reply as a miss.');
 $assert($counters->delete('wrong-type'), 'The wrong-type fixture could not be deleted.');
+
+$replicaPort = getenv('CACHELAYER_REDIS_CLUSTER_REPLICA_PORT');
+if ($replicaPort !== false) {
+    if (preg_match('/^[0-9]{1,5}$/D', $replicaPort) !== 1 || (int) $replicaPort < 1 || (int) $replicaPort > 65_535) {
+        throw new InvalidArgumentException('Invalid loopback Redis Cluster replica port.');
+    }
+    $replica = new Redis();
+    $assert($replica->connect('127.0.0.1', (int) $replicaPort, 2.0), 'Could not connect to the test replica.');
+    $role = $replica->role();
+    $assert(is_array($role) && ($role[0] ?? null) === 'slave', 'Expected a replica before testing promotion.');
+    $primaryPort = is_array($role) && is_int($role[2] ?? null) ? $role[2] : 0;
+    $primary = new Redis();
+    $assert($primary->connect('127.0.0.1', $primaryPort, 2.0), 'Could not connect to the original primary.');
+    $primaryId = AdapterValueNormalizer::nullableString($primary->rawCommand('CLUSTER', 'MYID'))
+        ?? throw new RuntimeException('Could not identify the original primary.');
+
+    $namespace = 'release-cluster-promotion';
+    $promotionOptions = new CacheOptions(failOpen: false, integrityKey: random_bytes(32), redisScriptCache: true);
+    $beforePool = new RedisClusterCacheAdapter($namespace, client: $clusterClient);
+    $before = new Cache($beforePool, options: $promotionOptions, namespace: $namespace);
+    $promotionKey = null;
+    $physicalKey = '';
+    for ($index = 0; $index < 1_024; ++$index) {
+        $key = 'promotion-' . $index;
+        $bucket = hexdec(substr(hash('xxh3', $key), 0, 8)) % 128;
+        $physicalKey = "$namespace:{{$namespace}-$bucket}:d:$key";
+        if ($clusterClient->rawCommand($physicalKey, 'CLUSTER', 'MYID') === $primaryId) {
+            $promotionKey = $key;
+
+            break;
+        }
+    }
+    if ($promotionKey === null) {
+        throw new RuntimeException('Could not find a key served by the original primary.');
+    }
+
+    $assert($before->delete($promotionKey), 'Could not reset the promotion fixture.');
+    $reservation = $beforePool->reserveFenced($promotionKey, [$promotionKey]);
+    $marker = AdapterValueNormalizer::nullableString($primary->get($physicalKey))
+        ?? throw new RuntimeException('The reservation was not stored on the original primary.');
+    $replicated = AdapterValueNormalizer::intOrZero($clusterClient->rawCommand($physicalKey, 'WAIT', 1, 5_000));
+    $assert($replicated >= 1, 'The reservation was not acknowledged by the replica.');
+    $assert(in_array($replica->rawCommand('CLUSTER', 'FAILOVER'), [true, 'OK'], true), 'The test replica refused graceful promotion.');
+    $limit = hrtime(true) + 10_000_000_000;
+    do {
+        $role = $replica->role();
+        $formerPrimaryRole = $primary->role();
+        $promoted = is_array($role) && ($role[0] ?? null) === 'master'
+            && is_array($formerPrimaryRole) && ($formerPrimaryRole[0] ?? null) === 'slave';
+        if ($promoted) {
+            break;
+        }
+        usleep(25_000);
+    } while (hrtime(true) < $limit);
+    $assert($promoted, 'The native Redis Cluster roles did not settle after promotion.');
+    $assert($replica->get($physicalKey) === $marker, 'The promoted primary lost the acknowledged reservation.');
+    // Open a fresh native connection after the host observes the role change.
+    $afterPool = new RedisClusterCacheAdapter($namespace, $seeds);
+    $after = new Cache($afterPool, options: $promotionOptions, namespace: $namespace);
+    $assert($after->invalidateTag($promotionKey), 'Tag invalidation failed on the promoted primary.');
+    $stale = new CacheItem($afterPool, $promotionKey)->set('before-promotion')->setTagGenerations($reservation['tags']);
+    $afterPool->publishFenced($stale, $reservation);
+    $assert($replica->get($physicalKey) === $marker, 'Publication replaced the reservation after tag invalidation on the promoted primary.');
+    $assert($after->delete($promotionKey), 'Could not remove the old reservation after promotion.');
+    $assert($after->rememberFenced($promotionKey, static fn(): string => 'promoted', ttl: 60, tags: [$promotionKey]) === 'promoted', 'A new resolver could not publish after promotion.');
+    $assert($after->get($promotionKey) === 'promoted', 'The published result was unreadable after promotion.');
+}
 
 fwrite(STDOUT, "CacheLayer real Redis Cluster smoke passed.\n");

@@ -18,6 +18,11 @@ const SEQUENTIAL_REQUESTS = 2_048;
 const CONCURRENT_REQUESTS = 256;
 const MAX_MEMORY_GROWTH_BYTES = 8_388_608;
 
+$duration = getenv('CACHELAYER_SOAK_SECONDS');
+if ($duration !== false && (preg_match('/^[0-9]{1,4}$/D', $duration) !== 1 || (int) $duration > 3_600)) {
+    throw new InvalidArgumentException('CACHELAYER_SOAK_SECONDS must be an integer from 0 through 3600.');
+}
+
 $runtime = RuntimeContext::fromCapabilities(
     new RuntimeCapabilities(
         driver: RuntimeDriver::NATIVE,
@@ -33,14 +38,16 @@ $runtime = RuntimeContext::fromCapabilities(
 );
 RunwireIntegration::bind($runtime);
 
-$cache = Cache::memory('runwire-soak');
+$cache = Cache::memory('runwire-soak', maxEntries: 1_024, lru: true);
 $startMemory = memory_get_usage(true);
+$started = hrtime(true);
+$finishAfter = $started + (int) $duration * 1_000_000_000;
 $errors = 0;
 $cancellations = 0;
 $deadlines = 0;
 $validated = 0;
 
-for ($index = 0; $index < SEQUENTIAL_REQUESTS; ++$index) {
+for ($index = 0; $index < SEQUENTIAL_REQUESTS || hrtime(true) < $finishAfter; ++$index) {
     $deadlineCase = ($index % 257) === 0;
     $cancellationCase = !$deadlineCase && ($index % 223) === 0;
     $policy = $deadlineCase
@@ -117,7 +124,7 @@ for ($index = 0; $index < SEQUENTIAL_REQUESTS; ++$index) {
                     throw new RuntimeException('request memoizer leaked or failed');
                 }
 
-                $item = $cache->getItem($key)->set($index);
+                $item = $cache->getItem($key)->set($index)->expiresAfter(30);
                 if (!$cache->saveDeferred($item) || !$cache->commit() || $cache->get($key) !== $index) {
                     throw new RuntimeException('deferred cache write failed during soak');
                 }
@@ -213,7 +220,7 @@ $memoryGrowth = max(0, memory_get_usage(true) - $startMemory);
 $report = [
     'php' => PHP_VERSION,
     'runwire' => Composer\InstalledVersions::getPrettyVersion('infocyph/runwire'),
-    'sequential_requests' => SEQUENTIAL_REQUESTS,
+    'sequential_requests' => $index,
     'concurrent_requests' => CONCURRENT_REQUESTS,
     'intentional_failures' => $errors,
     'cancellations' => $cancellations,
@@ -221,6 +228,7 @@ $report = [
     'validated_requests' => $validated,
     'memory_growth_bytes' => $memoryGrowth,
     'peak_memory_bytes' => memory_get_peak_usage(true),
+    'elapsed_seconds' => (hrtime(true) - $started) / 1_000_000_000,
 ];
 
 fwrite(STDOUT, json_encode($report, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . PHP_EOL);
@@ -228,6 +236,7 @@ fwrite(STDOUT, json_encode($report, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . P
 if (
     $completedTasks !== CONCURRENT_REQUESTS
     || $validated < 2_000
+    || $validated + $errors + $cancellations + $deadlines !== $index + CONCURRENT_REQUESTS
     || $cancellations < 1
     || $deadlines < 1
     || $memoryGrowth > MAX_MEMORY_GROWTH_BYTES

@@ -22,6 +22,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     protected bool $requiresValidRecords = false;
 
+    protected bool $strictBackendErrors = false;
+
     private ?CachePayloadCodec $codec = null;
 
     /** @var array<int|string, string> */
@@ -80,7 +82,8 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
     {
         $this->assertOptionsCompatible($options);
         $this->options ??= $options;
-        $this->requiresValidRecords = !$options->failOpen && $options->integrityKey !== null;
+        $this->strictBackendErrors = !$options->failOpen;
+        $this->requiresValidRecords = $this->strictBackendErrors && $options->integrityKey !== null;
     }
 
     /**

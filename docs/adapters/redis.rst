@@ -61,6 +61,11 @@ in batches of at most 128 tags. The script returns a generation created by
 another client before initialization. Existing generations are fetched with
 ``MGET``.
 
+Strict reads report server errors encountered by ``GET``, including a key
+with the wrong Redis type. Strict bulk reads check the whole batch in one
+script on a raw client. An injected client with a serializer, compression
+or key prefix uses individual ``GET`` calls so phpredis applies its options.
+
 DSN notes:
 
 * host/port parsed from DSN

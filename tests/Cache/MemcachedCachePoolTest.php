@@ -20,6 +20,7 @@ use Memcached;
 use RuntimeException;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Lock\MemcachedLockProvider;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Support\MemcachedValueGuard;
 
@@ -138,14 +139,16 @@ test('clear only rotates this namespace generation', function () use ($memcached
         ->and($other->get('z'))->toBe(10);
 });
 
-test('an expired Memcached lock owner cannot delete its replacement', function () use (&$memcachedFixtureClient): void {
+test('an expired Memcached lock owner cannot renew or delete its replacement', function () use (&$memcachedFixtureClient): void {
     $provider = new MemcachedLockProvider($memcachedFixtureClient);
     $oldOwner = $provider->acquire('reports', 0.0, 30.0);
     if ($oldOwner === null) {
         throw new RuntimeException('Unable to acquire the initial Memcached lock.');
     }
 
-    $memcachedFixtureClient->set($oldOwner->key, 'replacement-token', 30);
+    expect($provider->refresh($oldOwner, 30.0))->toBeTrue()
+        ->and($memcachedFixtureClient->set($oldOwner->key, 'replacement-token', 30))->toBeTrue()
+        ->and($provider->refresh($oldOwner, 30.0))->toBeFalse();
     $provider->release($oldOwner);
 
     expect($memcachedFixtureClient->get($oldOwner->key))->toBe('replacement-token');
@@ -160,6 +163,36 @@ test('Memcached adapter multiFetch()', function () use (&$memcachedFixtureCache)
     expect($items['m1']->get())->toBe('foo')
         ->and($items['m2']->get())->toBe('bar')
         ->and($items['missing']->isHit())->toBeFalse();
+});
+
+test('strict Memcached reads and atomics preserve rejected records', function () use (&$memcachedFixtureCache, &$memcachedFixtureClient): void {
+    $strict = Cache::memcached('tests', client: $memcachedFixtureClient, options: new CacheOptions(
+        failOpen: false,
+        integrityKey: random_bytes(32),
+    ));
+    $atomic = $strict->atomic() ?? throw new RuntimeException('Expected Memcached atomic capability.');
+
+    expect($memcachedFixtureCache->set('unsigned', 'legacy'))->toBeTrue()
+        ->and($strict->get('absent', 'missing'))->toBe('missing')
+        ->and($strict->getMultiple(['absent'], 'missing'))->toBe(['absent' => 'missing'])
+        ->and(fn(): mixed => $strict->get('unsigned'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['absent', 'unsigned']))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->setIfAbsent('unsigned', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): bool => $atomic->compareAndSet('unsigned', 'legacy', 'replacement'))->toThrow(CacheBackendException::class)
+        ->and(fn(): mixed => $atomic->getAndDelete('unsigned'))->toThrow(CacheBackendException::class)
+        ->and($memcachedFixtureCache->get('unsigned'))->toBe('legacy')
+        ->and($strict->set('signed', null))->toBeTrue()
+        ->and($atomic->getAndDelete('signed', 'missing'))->toBeNull()
+        ->and($strict->get('signed', 'missing'))->toBe('missing')
+        ->and($atomic->setIfAbsent('signed', 'replacement'))->toBeTrue();
+});
+
+test('strict Memcached exposes a disconnected batch read', function (): void {
+    $client = new Memcached();
+    $strict = Cache::memcached('disconnected', client: $client, options: new CacheOptions(failOpen: false));
+    expect(fn(): mixed => $strict->get('item'))->toThrow(CacheBackendException::class)
+        ->and(fn(): iterable => $strict->getMultiple(['item']))->toThrow(CacheBackendException::class)
+        ->and(Cache::memcached('disconnected', client: $client)->get('item', 'missing'))->toBe('missing');
 });
 
 

@@ -84,9 +84,9 @@ LUA;
      */
     public function assertFencedTags(string $key, array $tags): void
     {
-        $bucket = $this->bucket($key);
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
         foreach ($tags as $tag) {
-            if ($this->bucket($tag) !== $bucket) {
+            if (CacheInput::bucket($tag, self::BUCKET_COUNT) !== $bucket) {
                 throw new CacheInvalidArgumentException('Fenced Redis Cluster tags must share the key bucket.');
             }
         }
@@ -124,9 +124,7 @@ LUA;
         }
 
         $blob = $this->encodeItem($replacement, $expiration['expiresAt'], $state['generation']);
-        $this->assertAtomicMode();
-        $result = $this->call(
-            'eval',
+        $result = $this->evaluateScript(
             self::ATOMIC_COMPARE_AND_SET_SCRIPT,
             [
                 $state['generationKey'],
@@ -159,9 +157,8 @@ LUA;
             return $this->consumeVerified($key);
         }
 
-        $bucket = $this->bucket($key);
-        $result = $this->call(
-            'eval',
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
+        $result = $this->evaluateScript(
             self::ATOMIC_GET_AND_DELETE_SCRIPT,
             [$this->generationKey($bucket), $this->mapData($key)],
             2,
@@ -245,8 +242,7 @@ LUA;
     {
         try {
             $this->assertFencedOptions();
-            RedisValueGuard::conditionalResult($this->call(
-                'eval',
+            RedisValueGuard::conditionalResult($this->evaluateScript(
                 RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
                 [$this->mapData($key), substr($reservation['owner'], self::GENERATION_BYTES)],
                 1,
@@ -323,7 +319,7 @@ LUA;
      */
     private function atomicReadState(string $key): array
     {
-        $bucket = $this->bucket($key);
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
         $generationKey = $this->generationKey($bucket);
         $dataKey = $this->mapData($key);
         $values = $this->readBatch([$generationKey, $dataKey], atomic: true);
@@ -358,9 +354,7 @@ LUA;
         }
 
         $blob = $this->encodeItem($item, $expiration['expiresAt'], $state['generation']);
-        $this->assertAtomicMode();
-        $result = $this->call(
-            'eval',
+        $result = $this->evaluateScript(
             self::ATOMIC_SET_IF_ABSENT_SCRIPT,
             [
                 $state['generationKey'],
@@ -389,7 +383,10 @@ LUA;
     {
         $state = $this->atomicReadState($key);
         $blob = AdapterValueNormalizer::nullableString($state['existing']);
-        $record = $blob === null ? null : $this->decodeStateRecord($blob, $key);
+        if ($blob === null) {
+            return $this->genericMiss($key);
+        }
+        $record = $this->decodeStateRecord($blob, $key);
         if ($record === null) {
             return $this->genericMiss($key);
         }
@@ -401,9 +398,7 @@ LUA;
             return $this->genericMiss($key);
         }
 
-        $this->assertAtomicMode();
-        $deleted = RedisValueGuard::conditionalDeletionResult($this->call(
-            'eval',
+        $deleted = RedisValueGuard::conditionalDeletionResult($this->evaluateScript(
             RedisValueGuard::DELETE_IF_UNCHANGED_SCRIPT,
             [$state['dataKey'], $state['generationKey'], $blob, $state['generation']],
             2,
@@ -423,15 +418,14 @@ LUA;
      */
     private function replaceFenced(string $key, ?string $previous, string $blob, int $ttl, string $unit, string $generation, array $tags): bool
     {
-        $bucket = $this->bucket($key);
+        $bucket = CacheInput::bucket($key, self::BUCKET_COUNT);
         $prefix = $this->prefix($bucket);
         $generations = [$this->generationKey($bucket) => $generation];
         foreach ($tags as $tag => $stamp) {
             $generations[$prefix . ':m:tag:' . $tag] = $stamp;
         }
 
-        return RedisValueGuard::conditionalResult($this->call(
-            'eval',
+        return RedisValueGuard::conditionalResult($this->evaluateScript(
             RedisValueGuard::FENCED_REPLACE_SCRIPT,
             RedisValueGuard::fencedReplaceArguments($prefix . ':d:' . $key, $previous, $blob, $ttl, $unit, $generations),
             count($generations) + 1,

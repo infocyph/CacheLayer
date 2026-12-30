@@ -226,6 +226,41 @@ test('native lease expiry creates a new owner and stale cleanup preserves its re
     }
 })->with(['redis', 'valkey']);
 
+test('strict native reads report wrong-type failures without an integrity key', function (string $backend): void {
+    $factory = $backend === 'redis' ? Cache::redis(...) : Cache::valkey(...);
+    $namespace = 'strict-type-' . bin2hex(random_bytes(8));
+    $client = fencedRedisClient($backend);
+    $strict = $factory($namespace, client: $client, options: new CacheOptions(failOpen: false));
+    $open = $factory($namespace, client: $client);
+    $physical = $namespace . ':d:item';
+
+    try {
+        expect($client->lPush($physical, 'fixture'))->toBe(1)
+            ->and($strict->get('absent', 'missing'))->toBe('missing')
+            ->and($strict->getMultiple(['absent'], 'missing'))->toBe(['absent' => 'missing'])
+            ->and(fn(): mixed => $strict->get('item'))->toThrow(CacheBackendException::class)
+            ->and(fn(): iterable => $strict->getMultiple(['item', 'absent']))->toThrow(CacheBackendException::class)
+            ->and($open->getMultiple(['item', 'absent'], 'missing'))->toBe(['item' => 'missing', 'absent' => 'missing'])
+            ->and($client->lIndex($physical, 0))->toBe('fixture');
+    } finally {
+        $client->del($physical);
+    }
+})->with(['redis', 'valkey']);
+
+test('strict native bulk reads honor injected Redis serializer and prefix options', function (): void {
+    $client = fencedRedisClient('redis');
+    $client->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+    $client->setOption(Redis::OPT_PREFIX, 'strict-option-test:');
+    $strict = Cache::redis('fixture', client: $client, options: new CacheOptions(failOpen: false));
+
+    try {
+        expect($strict->set('item', 'value', 60))->toBeTrue()
+            ->and($strict->getMultiple(['item', 'absent'], 'missing'))->toBe(['item' => 'value', 'absent' => 'missing']);
+    } finally {
+        $strict->delete('item');
+    }
+});
+
 test('native fenced resolvers can replace stale tagged records and reject invalid signed records', function (string $backend): void {
     $factory = $backend === 'redis' ? Cache::redis(...) : Cache::valkey(...);
     $namespace = 'fenced-signed-' . bin2hex(random_bytes(8));

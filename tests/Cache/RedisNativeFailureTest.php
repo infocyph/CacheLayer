@@ -46,6 +46,13 @@ final class RedisNativeFailureTest extends TestCase
     public function testIncompleteBulkResponsesAreBackendFailures(): void
     {
         $client = $this->createMock(Redis::class);
+        $client->method('getMode')->willReturn(Redis::ATOMIC);
+        $client->method('getOption')->willReturnMap([
+            [Redis::OPT_SERIALIZER, Redis::SERIALIZER_NONE],
+            [Redis::OPT_COMPRESSION, Redis::COMPRESSION_NONE],
+            [Redis::OPT_PREFIX, ''],
+        ]);
+        $client->method('eval')->willReturn([false]);
         $client->method('mget')->willReturn([false]);
         $adapter = new RedisCacheAdapter('incomplete', client: $client);
         $closed = new Cache($adapter, options: new CacheOptions(failOpen: false));

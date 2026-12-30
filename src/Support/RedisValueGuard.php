@@ -102,16 +102,17 @@ LUA;
     public static function evaluateScript(\Redis|\RedisCluster $client, string $script, array $arguments, int $numKeys, bool $cached): mixed
     {
         self::assertImmediateCommands($client);
-        if (!$cached || !$client instanceof \Redis || $client::class !== \Redis::class) {
+        if (!$cached || !in_array($client::class, [\Redis::class, \RedisCluster::class], true)
+            || ($client instanceof \RedisCluster && $numKeys === 0)) {
             return $client->eval($script, $arguments, $numKeys);
         }
 
-        $hash = self::scriptHash($client, $script);
+        $hash = self::scriptHash($client, $script, $arguments[0] ?? '');
         $client->clearLastError();
 
         try {
             $result = self::cachedScriptResult($client->evalSha($hash, $arguments, $numKeys));
-        } catch (\RedisException $failure) {
+        } catch (\RedisException|\RedisClusterException $failure) {
             if (!str_starts_with($failure->getMessage(), 'NOSCRIPT ')) {
                 throw $failure;
             }
@@ -152,13 +153,13 @@ LUA;
     }
 
     /** @throws \RuntimeException */
-    public static function read(\Redis $client, string $key): mixed
+    public static function read(\Redis|\RedisCluster $client, string $key): mixed
     {
         self::assertImmediateCommands($client);
         $client->clearLastError();
         $value = $client->get($key);
         if ($value === false && $client->getLastError() !== null) {
-            throw new \RuntimeException('Redis atomic read failed.');
+            throw new \RuntimeException('Redis read failed.');
         }
 
         return $value;
@@ -222,13 +223,15 @@ LUA;
     }
 
     /** @throws \RuntimeException */
-    private static function scriptHash(\Redis $client, string $script): string
+    private static function scriptHash(\Redis|\RedisCluster $client, string $script, string $key): string
     {
         if (isset(self::$scriptHashes[$script])) {
             return self::$scriptHashes[$script];
         }
 
-        $hash = AdapterValueNormalizer::nullableString($client->script('LOAD', $script));
+        $hash = AdapterValueNormalizer::nullableString($client instanceof \RedisCluster
+            ? $client->script($key, 'LOAD', $script)
+            : $client->script('LOAD', $script));
         if ($hash === null || preg_match('/^[a-f0-9]{40}$/D', $hash) !== 1) {
             throw new \RuntimeException('Redis did not return a valid script identifier.');
         }

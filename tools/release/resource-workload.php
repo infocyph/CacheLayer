@@ -14,10 +14,13 @@ if ($seconds < 1) {
 }
 $namespace = 'resource-gate-' . bin2hex(random_bytes(8));
 $directory = sys_get_temp_dir() . '/' . $namespace;
+$memcachedPort = getenv('IC_MEMCACHED_PORT');
+$memcachedPort = in_array($memcachedPort, [false, ''], true) ? 11211 : (int) $memcachedPort;
 
 $cache = match ($backend) {
     'memory' => Cache::memory($namespace),
     'redis' => Cache::redis($namespace, client: resourceRedisClient()),
+    'memcached' => Cache::memcached($namespace, [['127.0.0.1', $memcachedPort, 0]]),
     'node' => NodeCache::create(new NodeCacheConfig($directory . '/node.sqlite', $namespace, apcuEnabled: false)),
     default => throw new RuntimeException('Unknown resource workload backend.'),
 };
@@ -98,6 +101,9 @@ try {
         'peak_rss_kib' => (int) $rss[1],
     ], JSON_THROW_ON_ERROR) . PHP_EOL);
 } finally {
+    if ($backend === 'memcached') {
+        $cache->deleteMultiple([...$keys, 'report-group', 'cached-source', 'short']);
+    }
     $cache->clear();
     unset($cache);
     if ($backend === 'node') {

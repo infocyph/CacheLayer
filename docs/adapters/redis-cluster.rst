@@ -50,6 +50,12 @@ Redis can reject a multi-key read. Strict mode reports that failed batch as a
 backend exception. The default mode uses the caller's fallback. Reads recover
 once the relevant keys reside on the same primary.
 
+With ``CacheOptions(redisScriptCache: true)``, native cluster clients obtain
+the identifier with ``SCRIPT LOAD`` and route ``EVALSHA`` to the slot owner. A confirmed
+``NOSCRIPT`` retries with ``EVAL`` on that slot, including after a script
+flush or promotion. Grant these commands in the Redis ACL. An ambiguous
+transport failure follows the configured backend failure policy.
+
 Fenced resolution
 -----------------
 
@@ -60,8 +66,14 @@ additional key prefixes disabled. Other tag sets are rejected before the
 resolver runs. The bucket generation, lease owner, and tag generations are
 checked together in the publishing script. A peer write, delete, clear, or
 tag invalidation revokes the older publication. Use one consistent group of
-peers across deployment changes. Replica promotion and lease durability
-across asynchronous replication are outside this guarantee.
+peers across deployment changes. The native smoke verifies graceful promotion
+after a replica acknowledges the reservation. A connection opened after the
+role change checks the lease and tag generations on the promoted primary
+before publishing. In the Redis 8.10 fixture, phpredis 6.2.0 could terminate
+the PHP process when a pre-promotion connection followed the first redirect.
+Hosts using that combination can reopen connections once Redis reports the
+new roles. Durability of unacknowledged writes during abrupt failover depends
+on Redis replication.
 
 With ``failOpen: false`` and an integrity key, conditional operations reject
 invalid records before replacing or consuming them. A namespace that contains
