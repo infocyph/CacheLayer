@@ -86,3 +86,62 @@ Upgrading from 4.2
 * PHP 8.6 native CQL qualification builds the pinned upstream Scylla driver
   from source. The built extension belongs in the host runtime, independent
   of the Composer package.
+* The PHP 8.6 stable-dependency lane uses MongoDB PHP Library 2.6.0. The
+  affected native tests retain their narrow PHP 8.6 skip with older
+  versions 2.4.2 and 2.5.1 because those versions call the deprecated
+  ``is_integer()`` function.
+
+Release qualification
+=====================
+
+The ``78cd19c`` candidate passed the independent PSR-6 and PSR-16 suites,
+the native backend and Runwire 5.0 matrices on PHP 8.4–8.6, and the
+isolated production consumer. Its Composer archive contains 123 runtime
+PHP files, verified byte-for-byte against Git. All 41 PR review threads
+were resolved at that revision.
+`Release Verification <https://github.com/infocyph/CacheLayer/actions/runs/52768041980>`__,
+`Security & Standards <https://github.com/infocyph/CacheLayer/actions/runs/52768042571>`__,
+`CodeQL <https://github.com/infocyph/CacheLayer/actions/runs/52768031125>`__.
+
+Native failover tests verified that a retained Redis Cluster client can
+continue after a graceful or abrupt promotion with phpredis 6.3.0 and
+6.4.0. An acknowledged resolver reservation survived promotion, and
+tag rotation on the promoted primary prevented stale publication.
+Redis replication determines durability for writes that a replica has
+yet to acknowledge.
+
+The final consolidation shares PSR bulk validation and native reply
+handling. Compared with the previous native qualification batch
+(``8489531``), it removed one runtime file and 184 bytes of PHP. The
+runtime totals 668,854 bytes, compared with the 547,634-byte 4.2 baseline.
+The difference includes capacity controls, fencing, and native
+failure and authentication handling.
+
+The Linux resource gate under ``tools/release/resource-gate.py``
+compares separate production installs. It checks successful requests
+against a 2% throughput regression limit and a 2.5% control-variation
+limit. Array, APCu, file, PHP-file, SQLite PDO, and Valkey passed the
+component profiles, with 6,742,646 validated requests across measured
+samples. The preceding release probes cover standalone Redis, Memcached,
+SQLite-only Node, and a downstream DBLayer workload.
+
+The opt-in Redis and Valkey script cache sent 466 bytes of input per
+successful compare-and-set, down from 688 bytes with the script body.
+Three interleaved 12-second windows per lane validated 2,037,248
+operations on Redis 8.12 and Valkey 9.2. Median throughput changed by
++1.92% and +0.03%, with control differences of −0.51% and −1.11%.
+
+On PHP 8.5.4 with CLI OPcache and dedicated loopback Redis, the Runwire 5.0
+HTTP workload reached 374,640 requests per minute with two workers and
+eight clients, and 594,592 with four workers and 24 clients. Median
+throughput increased by 0.77% and 1.48% versus ``8489531`` with matched
+dependencies. Each worker used one Redis connection and at most 4 MiB
+of allocated PHP heap. A two-minute soak validated 577,623 requests
+with the same heap peak. Use these figures for the measured
+configurations. Deployment capacity and latency budgets depend on the
+network, workload, and backend topology.
+
+SQL Server remains an exploratory PDO target. A SQL Server 2025
+fixture rejected the generic automatic schema DDL. End-to-end native
+qualification still requires ``PDO_SQLSRV`` and a SQL Server schema
+implementation. See :doc:`adapters/pdo` for the supported matrix.

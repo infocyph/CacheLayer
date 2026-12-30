@@ -15,7 +15,8 @@ Requirements:
 
 Highlights:
 
-* unified SQL adapter for MySQL, MariaDB, PostgreSQL, and other PDO drivers
+* supported PDO schemas and atomic operations for SQLite, MySQL, MariaDB,
+  and PostgreSQL
 * defaults to SQLite when no DSN/PDO is provided
 * exact namespace isolation through composite ``(namespace, kind, cache_key)`` rows
 * binary payload columns with physically separated data and metadata kinds
@@ -31,6 +32,9 @@ Highlights:
   ``FileLockProvider`` lock by default
 * expired data rows are misses and can be removed in bounded batches with
   ``PdoCacheAdapter::pruneExpired($limit)``
+
+SQL Server qualification is exploratory. Generic PDO use depends on
+schema compatibility and the configured lock provider's scope.
 
 Schema creation can be separated from runtime access. Run
 ``PdoCacheSchema::install($pdo, 'cachelayer_entries')`` during deployment,
