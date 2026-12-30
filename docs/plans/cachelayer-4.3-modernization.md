@@ -66,20 +66,20 @@ P00–P16 are phase IDs, separate from item priority P0/P1/P2. P0 confirmed secu
 
 ### Release checkpoint
 
-PR #39 at `6ec92c6` passed all 25 Release Verification jobs, Security & Standards,
-and CodeQL. All 29 review threads were resolved. Its 182,188-byte archive
+PR #39 at `40c2ae5` passed Release Verification, Security & Standards,
+and CodeQL. All 29 review threads were resolved. Its 184,289-byte archive
 matched all 122 production PHP files and passed the isolated production
 consumer. The hosted PSR and Runwire 5.0 lanes passed on PHP 8.4–8.6.
-[Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52504030124),
-[Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52504030749),
-[CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52504021080).
+[Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52558074652),
+[Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52558075276),
+[CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52558065770).
 
 | Remaining work | IDs | Evidence needed to close |
 | --- | --- | --- |
-| Resolver and tier coordination | ATM01–05, ATM10–12, TIR02–03, TIR05, TIR07 | Define each supported authority. Verify invalidation, replacement, lease loss and recovery with independent clients. Record the behavior of unsupported topologies. |
+| Resolver and tier coordination | ATM01–05, ATM10–12, TIR02–03, TIR07 | Document and qualify the remaining authority boundaries beyond the implemented fenced stores, including recovery through independently active tier instances. |
 | Local retention and worker lifecycle | MEM03–04, MEM08, MZ10 | Finish expiry and tag metadata audits across local adapters and qualify longer worker workloads. |
 | Native boundaries | ADP02, ADP05–06, CNT08, SEC03–04, SEC09–12, OBS03 | Complete the per-backend review of limits, outcomes, coordination, trust and diagnostics. Record tested versions and the behavior at each boundary. |
-| Source audit and consolidation | P01–P02, P14 | Record rule findings against every production file. At `6ec92c6` there are 640,345 production PHP bytes, 92,711 above the pinned footprint target. |
+| Source audit and consolidation | P01–P02, P14 | Record rule findings against every production file. At `40c2ae5` there are 650,723 production PHP bytes, 103,089 above the pinned footprint target. |
 | Resource and release qualification | P03, P15–P16 | Qualify the remaining workloads and backend resource budgets, record each inventory disposition, and verify the resulting PR head. |
 | Exploratory item requiring a test environment | ADP09 | Native SQL Server evaluation needs an authorized target and PDO_SQLSRV. Keep it visible as P2 until its disposition is recorded. |
 
@@ -101,9 +101,9 @@ consumer. The hosted PSR and Runwire 5.0 lanes passed on PHP 8.4–8.6.
 | P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity rotation, bounded compression, file containment, bounded PDO stream reads and Redis-compatible DSN validation verified. Driver buffering and remaining backend trust audits stay open. |
 | P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Configurable isolated entry and accounted-byte limits, TTL and failure policy, and flush-safe Fiber interleavings implemented. Longer representative worker qualification remains under P15. |
 | P13 | Optional low-overhead observability and diagnostics (OBS) | Facade metrics can be disabled. Detailed latency, tier, resolver and local retention metrics are opt-in, with OpenTelemetry export guidance. Broader timeout classification remains open. |
-| P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | `6ec92c6` passed the configured hosted and production archive gates. The file-by-file PHPForge audit and listed native boundaries stay open. |
+| P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | `40c2ae5` passed the configured hosted and production archive gates. The file-by-file PHPForge audit and listed native boundaries stay open. |
 | P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | Memory, standalone Redis, SQLite-only Node and isolated DBLayer memory/PDO workloads passed the scoped throughput probes. Broader comparator, long-duration and backend resource workloads remain open. |
-| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | `6ec92c6` passed the hosted checks and had zero open review threads. Full-plan release qualification remains open under the release checkpoint. |
+| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | `40c2ae5` passed the hosted checks and had zero open review threads. Full-plan release qualification remains open under the release checkpoint. |
 
 ## 4. PHPForge and resource optimization tracker
 
@@ -205,7 +205,7 @@ All 106 earlier feature/audit candidates and 25 optimization targets are preserv
 | TIR02 | P0 | Failed promotion and partial-write recovery | A late or failed local promotion keeps the upper tiers bypassed until a successful clear. Cross-instance recovery remains open. |
 | TIR03 | P0 | Stale promotion versus invalidation race protection | Single and bulk lower-tier reads skip promotion after an intervening local mutation. Overlapping saves cannot reopen upper tiers. Cross-instance fencing remains open. |
 | TIR04 | P1 | Configurable per-tier TTL | Optional upper-tier caps apply to writes and promotions and preserve a shorter existing expiration. |
-| TIR05 | P1 | Configurable promotion and admission policies | `promoteOnRead` selects upward promotion or serving lower hits directly. Per-key admission remains open. |
+| TIR05 | P1 | Configurable promotion and admission policies | `promoteOnRead` controls promotion. Optional `promoteKey` admits each logical key independently on single and bulk reads. Reentrant reads can use the lower tier without recursively promoting. Mutations discard earlier promotion decisions. |
 | TIR06 | P1 | Explicit disposable-cache failover | The host can bypass upper reads and promotion on a facade. Reads use the final pool with its existing TTL and failure policy. The configured write path still applies. |
 | TIR07 | P0 | Authority reconciliation after backend recovery | Instance-local recovery clears dedicated upper namespaces while preserving the final pool. Failed or overtaken recovery keeps upper reads fenced. Cross-instance host coordination remains necessary. |
 | TIR08 | P1 | Request-scoped read memoization decorator | `withRequestMemo()` reuses a bounded, callback-owned Array first tier and the configured authority. |
@@ -389,6 +389,7 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P00-01 | Pre-upgrade baseline, contract/version and qualification budgets | PERF-01–07, MEM-09, DATA, COMPAT | Native baseline on PHP 8.5.4, source snapshot and repeated Runwire 4.2 consumer certification | Runtime baseline captured. Psalm findings and broader performance qualification remain open. | Runtime source at `b74e064` |
 | P00-02 | Optional Runwire 5.0 migration after baseline capture | COMPAT-01/02, STRUCT-02/04, CONFIG-02, OPS | Allowed Composer delta, focused lifecycle regressions, stable and lowest isolated consumers, production-only smoke and strict docs build | Verified locally and in hosted CI. | `02650f2` |
 | P01-01 | Baseline diagnostics, PDO and Redis return contracts, fixture input boundaries and Memcached type model | FLOW-02, TYPE, SEC, DATA-02/03 | PHPStan, Psalm, native backend regressions and exact Memcached signature | Verified locally and in hosted CI. | `02650f2` |
+| P01-02 | Review memoization and the Runwire host boundary file by file | CORE-02, MEM-07, OPS, EXEC-03 | Check identity and argument normalization, weak ownership, expiry and retention, flush races, host context ownership, capability checks, and cancellation | Reviewed the five `src/Memoize/` and three `src/Integration/Runwire/` files. Trait publication required P12-04. The other sampled lifecycle contracts are covered by the focused tests and extended Runwire probe. | `6aae099` |
 | P02-01 | Consolidate array reads, tag validation and backend failure handling | COMPAT-02, STRUCT-02–05/07–11/13, PERF | Array and tagged read regressions, backend failure metrics, byte and file deltas, matched reads | Verified locally and in hosted CI. | `02650f2` |
 | P02-02 | Consolidate PSR bulk key validation and result conversion (OPT05/11) | COMPAT-02, MEM-01, PERF | Iterable string and numeric keys, duplicates, null versus miss, validation before I/O, matched bulk reads | Focused validation complete. | Bulk consolidation batch |
 | P02-03 | Reuse resolver publication, Memcached expiry and facade owners (OPT06/23) | STRUCT-02–05/08, COMPAT-02, DATA-03/06 | Remember lock outcomes, native expiration, MongoDB URI factory, metrics, static analysis and footprint | Full host commit gate and direct MongoDB URI smoke passed. | `ac05d2c` |
@@ -417,6 +418,7 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P07-02 | Scope a bounded local read memo to one callback (TIR08–10) | DATA-06, MEM, OPS, COMPAT-02 | Per-callback state, shared authority, writes and tag invalidation through the scoped facade, and teardown during a suspended promotion | Full host gate, 127 focused tests, 740 assertions, strict Sphinx, and extracted consumer passed. A 12,000-scope process probe verified 108,000 scoped reads and 376 bytes of retained growth after warmup. | `35e3c6d` |
 | P07-03 | Resolve only the active descriptor in authority-only mode (TIR01, OPT22) | PERF, CONFIG, COMPAT-02 | Build and use the final atomic pool with an unavailable upper descriptor. Ordinary construction rejects that descriptor. | 52 focused tests, 324 assertions, full host gate, and extracted production-only consumer passed. | `c8b1c59` |
 | P07-04 | Bypass and reconcile disposable upper tier reads (TIR02/03/06/07) | DATA-06, PERF, OPS, COMPAT-02 | Explicit host transitions, authority and TTL preservation, failed upper clear, aliased adapter refusal, and suspended promotion after recovery | 148 focused tests and 828 assertions passed, including failed recovery and a late promotion. PHPStan, strict Sphinx, the full host gate and extracted consumer passed. | `20c6569` |
+| P07-05 | Select read promotion per logical key (TIR05) | CORE-01, DATA-06, PERF, COMPAT-02 | Single and bulk hits, cached null, reentrant reads, synchronous and suspended mutations, and ordinary tier throughput | 59 focused tests and 452 assertions passed. Matched hot hits and lower-hit promotion changed +2.08% and +1.90%, with controls within 1.45%. Strict Sphinx passed. | Tier admission batch |
 | P08-01 | Bound facade batch admissions and expiring Redis/Valkey pipelines (ADP02/03 and OPT13) | TYPE, DATA-02/03, MEM-01, PERF, COMPAT-02 | Bounded generators, no mutation on rejection, cluster group limits, native TTL writes, partial failures, matched default paths | Full host commit gate, 125 focused tests, and strict Sphinx passed. Native sample evidence below. | `0eef57a` |
 | P08-02 | Qualify native ScyllaDB on PHP 8.6 from pinned upstream source (ADP11) | COMPAT-01, CONFIG-01/02, FLOW-02 | Build loadable module and exercise CQL, tags, clear, conditional writes, consume and TTL with a real service | Local PHP 8.6.0 build, native smoke, and full host commit gate passed. Hosted source-build lane added. | `84e76dc` |
 | P08-03 | Classify failed Redis Cluster batches during slot migration (ADP06, ATM10) | DATA-02/03, TYPE, COMPAT-02 | Split-slot read failures, fail-open fallback, recovery through `ASK` and `MOVED`, and atomic updates after relocation | Full host and hosted gates, three native Redis 8.10 primaries, the real-cluster smoke, 20 focused tests with 58 assertions, and clean strict Sphinx passed. Controlled native read workload was +0.94% A/B and +1.40% A/A. | `9815a16` |
@@ -458,6 +460,7 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P16-02 | Qualify isolated consumers with the 4.3 fixture version | CONFIG-01/02, COMPAT-02, OPS | Match the path package and constraint as `4.3.x-dev`. Compare installed source against the checked archive before smoke, interoperability and Runwire runs. | Full host gate and exact archive smoke passed. Local fixtures checked the `b528688` source byte-for-byte. The PSR suites ran 338 tests with 469 assertions and two existing skips. Both Runwire 5.0 lanes validated 2,277 requests each. | `4b94d1e` |
 | P16-03 | Record the exact hosted follow-up and downstream query-cache qualification | EXEC-03, CONFIG-01/02, COMPAT-02, PERF | Hosted lowest dependency lanes, production archive, review reconciliation, and DBLayer's unchanged `^4.2` constraint | All hosted workflows and the clean install passed. The isolated DBLayer comparison at `6004f89` validated cache hits and post-write results. Median throughput increased 7.87% for memory and 2.10% for PDO. The controls were −0.44% and −0.69%. | `6ec92c6` |
 | P16-04 | Qualify the memoizer byte-budget batch | EXEC-03, CONFIG-01/02, COMPAT-02 | Exact Composer archive and hosted checks | The clean production consumer passed. Its 183,024-byte archive matched 122 PHP files. Release Verification, Security & Standards, and CodeQL passed. | `c615f09` |
+| P16-05 | Qualify standalone resolver fencing | EXEC-03, CONFIG-01/02, COMPAT-02 | Exact Composer archive, hosted native checks and review reconciliation | The 184,289-byte archive matched the 122 production PHP files. The clean consumer and all three hosted workflows passed. All 29 review threads were resolved. | `40c2ae5` |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
 

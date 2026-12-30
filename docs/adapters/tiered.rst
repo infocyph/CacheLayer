@@ -3,7 +3,7 @@
 Tiered Adapter (``tiered``)
 ===========================
 
-Factory: ``Cache::tiered(array $tiers, bool $writeToL1 = true, ?CacheOptions $options = null, string $namespace = 'tiered', bool $authoritativeOnly = false, array $upperTierTtlSeconds = [], bool $promoteOnRead = true)``
+Factory: ``Cache::tiered(array $tiers, bool $writeToL1 = true, ?CacheOptions $options = null, string $namespace = 'tiered', bool $authoritativeOnly = false, array $upperTierTtlSeconds = [], bool $promoteOnRead = true, ?callable $promoteKey = null)``
 
 Composes multiple PSR-6 pools into a tiered cache.
 
@@ -51,6 +51,14 @@ Within one tiered adapter instance, a mutation prevents earlier lower-tier
 reads from promoting their results. If a promotion is already saving to an
 upper tier during a mutation, later reads bypass the upper tiers until a
 successful clear reconciles the adapter.
+
+Use ``promoteKey`` to admit selected logical keys to read promotion. The
+predicate receives the key and returns a boolean. A declined key still
+returns the lower-tier hit. Single and bulk lookups use the same rule.
+``promoteOnRead: false`` skips promotion and predicate calls. If the
+predicate overlaps a mutation on the same facade, the earlier hit is
+returned without promotion. Ordinary writes still follow ``writeToL1``.
+
 With independent upper stores, use authoritative-only mode for reads that
 must observe mutations by other instances. Keep ordinary tiering for
 disposable cached values within their configured freshness window.

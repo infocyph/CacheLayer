@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Closure;
 use Infocyph\CacheLayer\Cache\CacheInput;
 use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
@@ -31,11 +32,14 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
 
     private bool $requestMemoReleased = false;
 
+    private bool $selectingPromotions = false;
+
     private ?CacheMetricsCollectorInterface $tierMetrics = null;
 
     /**
      * @param list<InternalCachePoolInterface> $pools
      * @param array<array-key, mixed> $upperTierTtlSeconds
+     * @param (Closure(string): bool)|null $promoteKey
      * @throws InvalidArgumentException
      */
     public function __construct(
@@ -45,6 +49,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         bool $authoritativeOnly = false,
         array $upperTierTtlSeconds = [],
         private readonly bool $promoteOnRead = true,
+        private readonly ?Closure $promoteKey = null,
     ) {
         if ($pools === []) {
             throw new InvalidArgumentException('A tiered cache requires at least one pool.');
@@ -58,10 +63,8 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     public function assertOptionsCompatible(CacheOptions $options): void
     {
         parent::assertOptionsCompatible($options);
-        foreach ($this->pools as $pool) {
-            if ($pool instanceof AbstractCacheAdapter) {
-                $pool->assertOptionsCompatible($options);
-            }
+        foreach ($this->configurablePools() as $pool) {
+            $pool->assertOptionsCompatible($options);
         }
     }
 
@@ -69,10 +72,8 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     public function assertStorageIdentityCompatible(string $storageIdentity): void
     {
         parent::assertStorageIdentityCompatible($storageIdentity);
-        foreach ($this->pools as $pool) {
-            if ($pool instanceof AbstractCacheAdapter) {
-                $pool->assertStorageIdentityCompatible($storageIdentity);
-            }
+        foreach ($this->configurablePools() as $pool) {
+            $pool->assertStorageIdentityCompatible($storageIdentity);
         }
     }
 
@@ -112,13 +113,10 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     #[\Override]
     public function configureOptions(CacheOptions $options): void
     {
-        $this->assertOptionsCompatible($options);
         parent::configureOptions($options);
         $this->tierMetrics = $options->detailedMetrics ? $this->metrics : null;
-        foreach ($this->pools as $pool) {
-            if ($pool instanceof AbstractCacheAdapter) {
-                $pool->configureOptions($options);
-            }
+        foreach ($this->configurablePools() as $pool) {
+            $pool->configureOptions($options);
         }
     }
 
@@ -128,12 +126,9 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     #[\Override]
     public function configureStorageIdentity(string $storageIdentity): void
     {
-        $this->assertStorageIdentityCompatible($storageIdentity);
         parent::configureStorageIdentity($storageIdentity);
-        foreach ($this->pools as $pool) {
-            if ($pool instanceof AbstractCacheAdapter) {
-                $pool->configureStorageIdentity($storageIdentity);
-            }
+        foreach ($this->configurablePools() as $pool) {
+            $pool->configureStorageIdentity($storageIdentity);
         }
     }
 
@@ -334,6 +329,12 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         return $this->l1Readable && !$this->requestMemoReleased && $this->activeMutations === 0;
     }
 
+    /** @return array<int, AbstractCacheAdapter> */
+    private function configurablePools(): array
+    {
+        return array_filter($this->pools, static fn(InternalCachePoolInterface $pool): bool => $pool instanceof AbstractCacheAdapter);
+    }
+
     /**
      * @param list<string> $wanted
      * @param array<string, CacheItemInterface> $fetched
@@ -346,11 +347,12 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         $misses = [];
         foreach ($wanted as $key) {
             $item = $fetched[$key] ?? null;
-            if ($item instanceof CacheItemInterface && $item->isHit()) {
-                $hits[$key] = $this->copyAtomicItem($item);
-            } else {
+            if (!$item instanceof CacheItemInterface || !$item->isHit()) {
                 $misses[] = $key;
+
+                continue;
             }
+            $hits[$key] = $this->copyAtomicItem($item);
         }
 
         return [$hits, $misses];
@@ -394,6 +396,12 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
             return;
         }
         $version = $this->mutationVersion;
+        if ($this->promoteKey !== null) {
+            $items = $this->selectPromotions($items, $this->promoteKey);
+            if ($items === [] || $version !== $this->mutationVersion) {
+                return;
+            }
+        }
         ++$this->activeMutations;
         $index = 0;
         $saved = false;
@@ -469,6 +477,28 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         }
 
         return $saved;
+    }
+
+    /**
+     * @param CacheItem|array<string, CacheItem> $items
+     * @param Closure(string): bool $admit
+     * @return CacheItem|array<string, CacheItem>
+     */
+    private function selectPromotions(CacheItem|array $items, Closure $admit): CacheItem|array
+    {
+        if ($this->selectingPromotions) {
+            return [];
+        }
+
+        $this->selectingPromotions = true;
+
+        try {
+            return $items instanceof CacheItem
+                ? ($admit($items->getKey()) ? $items : [])
+                : array_filter($items, static fn(CacheItem $item): bool => $admit($item->getKey()));
+        } finally {
+            $this->selectingPromotions = false;
+        }
     }
 
     /**

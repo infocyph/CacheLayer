@@ -359,6 +359,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     /**
      * @param list<InternalCachePoolInterface|array<string, mixed>> $tiers
      * @param array<array-key, mixed> $upperTierTtlSeconds
+     * @param (callable(string): bool)|null $promoteKey
      * @throws CacheInvalidArgumentException
      * @throws \InvalidArgumentException
      * @throws \LogicException
@@ -372,6 +373,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         bool $authoritativeOnly = false,
         array $upperTierTtlSeconds = [],
         bool $promoteOnRead = true,
+        ?callable $promoteKey = null,
     ): self {
         $metrics = new InMemoryCacheMetricsCollector();
         $activeTiers = $authoritativeOnly ? array_slice($tiers, -1, 1, true) : $tiers;
@@ -384,6 +386,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
                 $authoritativeOnly,
                 $upperTierTtlSeconds,
                 $promoteOnRead,
+                $promoteKey === null ? null : $promoteKey(...),
             ),
             metrics: $metrics,
             options: $options,

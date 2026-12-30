@@ -518,6 +518,72 @@ test('tiered promotion overtaken by a clear cannot reopen a stale upper tier', f
         ->and($cache->get('item'))->toBe('fresh upper value');
 });
 
+test('tiered promotion admits single and bulk lower hits by logical key', function (): void {
+    $upper = new ArrayCacheAdapter('promotion-admission-upper');
+    $lower = new ArrayCacheAdapter('promotion-admission-authority');
+    $cache = Cache::tiered([$upper, $lower], promoteKey: static fn(string $key): bool => str_starts_with($key, 'shared.'));
+    $authority = new Cache($lower, namespace: 'tiered');
+    expect($authority->setMultiple(['shared.single' => 1, 'private.single' => 2, 'shared.bulk' => 3, 'private.bulk' => null]))
+        ->toBeTrue()
+        ->and($cache->get('private.single'))->toBe(2)
+        ->and($cache->get('shared.single'))->toBe(1)
+        ->and($cache->getMultiple(['private.bulk', 'shared.bulk'], 'missing'))->toBe(['private.bulk' => null, 'shared.bulk' => 3])
+        ->and($upper->hasItem('private.single'))->toBeFalse()
+        ->and($upper->hasItem('private.bulk'))->toBeFalse()
+        ->and($upper->hasItem('shared.single'))->toBeTrue()
+        ->and($upper->hasItem('shared.bulk'))->toBeTrue();
+});
+
+test('tiered promotion skips stale selection after a synchronous or suspended mutation', function (bool $suspend): void {
+    $upper = new ArrayCacheAdapter('promotion-selection-upper');
+    $lower = new ArrayCacheAdapter('promotion-selection-authority');
+    $cache = Cache::nullStore();
+    $cache = Cache::tiered([$upper, $lower], promoteKey: static function () use (&$cache, $suspend): bool {
+        if ($suspend) {
+            Fiber::suspend();
+        } else {
+            expect($cache->delete('value'))->toBeTrue();
+        }
+
+        return true;
+    });
+    $authority = new Cache($lower, namespace: 'tiered');
+    expect($authority->set('value', 'old'))->toBeTrue();
+
+    if ($suspend) {
+        $read = new Fiber(fn(): mixed => $cache->get('value'));
+        $read->start();
+        expect($read->isSuspended())->toBeTrue()
+            ->and($cache->delete('value'))->toBeTrue();
+        $read->resume();
+        expect($read->getReturn())->toBe('old');
+    } else {
+        expect($cache->get('value'))->toBe('old');
+    }
+
+    expect($upper->hasItem('value'))->toBeFalse()
+        ->and($cache->get('value', 'miss'))->toBe('miss');
+})->with([false, true]);
+
+test('tiered promotion permits a reentrant lower read without invoking admission recursively', function (): void {
+    $upper = new ArrayCacheAdapter('promotion-reentrant-upper');
+    $lower = new ArrayCacheAdapter('promotion-reentrant-authority');
+    $cache = Cache::nullStore();
+    $calls = [];
+    $cache = Cache::tiered([$upper, $lower], promoteKey: static function (string $key) use (&$cache, &$calls): bool {
+        $calls[] = $key;
+        expect($cache->get('inner'))->toBe('inner value');
+
+        return true;
+    });
+    $authority = new Cache($lower, namespace: 'tiered');
+    expect($authority->setMultiple(['outer' => 'outer value', 'inner' => 'inner value']))->toBeTrue()
+        ->and($cache->get('outer'))->toBe('outer value')
+        ->and($upper->hasItem('outer'))->toBeTrue()
+        ->and($upper->hasItem('inner'))->toBeFalse()
+        ->and($calls)->toBe(['outer']);
+});
+
 test('reconciliation overtaking a suspended promotion leaves later reads on the authority', function (): void {
     $upper = new ArrayCacheAdapter('recovery-promotion-upper');
     $authority = new ArrayCacheAdapter('recovery-promotion-authority');
