@@ -374,6 +374,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
         array $upperTierTtlSeconds = [],
         bool $promoteOnRead = true,
         ?callable $promoteKey = null,
+        bool $sharedRecovery = false,
     ): self {
         $metrics = new InMemoryCacheMetricsCollector();
         $activeTiers = $authoritativeOnly ? array_slice($tiers, -1, 1, true) : $tiers;
@@ -387,6 +388,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
                 $upperTierTtlSeconds,
                 $promoteOnRead,
                 $promoteKey === null ? null : $promoteKey(...),
+                $sharedRecovery,
             ),
             metrics: $metrics,
             options: $options,
@@ -463,6 +465,9 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     /**
      * Serve subsequent disposable tiered reads from the final pool.
      * @throws \LogicException
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     * @throws \RuntimeException
      */
     public function bypassUpperTierReads(): void
     {

@@ -323,6 +323,32 @@ LUA;
             && ($expiring === [] || RedisConnection::writeExpiring($this->redis, $expiring, $this->options()->redisPipelineChunkSize));
     }
 
+    /**
+     * @internal
+     * @throws CacheInvalidArgumentException
+     */
+    public function setTierRecoveryAvailable(bool $available): bool
+    {
+        $this->assertFencedOptions();
+        $key = $this->ns . ':m:tier-recovery';
+
+        return $available
+            ? $this->redis->set($key, self::newGeneration()) === true
+            : self::deleteSucceeded($this->redis->del($key));
+    }
+
+    /**
+     * @internal
+     * @throws CacheInvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function tierRecoveryGeneration(): ?string
+    {
+        $this->assertFencedOptions();
+
+        return self::normalizeGeneration(RedisValueGuard::read($this->redis, $this->ns . ':m:tier-recovery'));
+    }
+
     /** @throws RuntimeException */
     #[\Override]
     protected function decodeRecordFromBlob(string $blob, ?string $key = null): ?CacheRecord

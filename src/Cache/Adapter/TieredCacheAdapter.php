@@ -10,6 +10,8 @@ use Infocyph\CacheLayer\Cache\CacheOptions;
 use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Cache\Metrics\CacheMetricsCollectorInterface;
 use Infocyph\CacheLayer\Cache\Metrics\InMemoryCacheMetricsCollector;
+use Infocyph\CacheLayer\Exceptions\CacheBackendException;
+use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use InvalidArgumentException;
 use LogicException;
 use Psr\Cache\CacheItemInterface;
@@ -17,6 +19,8 @@ use Psr\Cache\CacheItemInterface;
 final class TieredCacheAdapter extends AbstractCacheAdapter implements ConditionalAtomicCachePoolInterface
 {
     use DelegatesAtomicOperations;
+
+    private readonly ?SharedTierRecovery $sharedRecovery;
 
     /** @var array<int, int> */
     private readonly array $upperTierTtlSeconds;
@@ -41,6 +45,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @param array<array-key, mixed> $upperTierTtlSeconds
      * @param (Closure(string): bool)|null $promoteKey
      * @throws InvalidArgumentException
+     * @throws CacheInvalidArgumentException
      */
     public function __construct(
         array $pools,
@@ -50,6 +55,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         array $upperTierTtlSeconds = [],
         private readonly bool $promoteOnRead = true,
         private readonly ?Closure $promoteKey = null,
+        bool $sharedRecovery = false,
     ) {
         if ($pools === []) {
             throw new InvalidArgumentException('A tiered cache requires at least one pool.');
@@ -57,6 +63,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         $last = count($pools) - 1;
         $this->upperTierTtlSeconds = CacheInput::upperTierTtlCaps($upperTierTtlSeconds, $authoritativeOnly ? 0 : $last);
         $this->pools = $authoritativeOnly ? [$pools[$last]] : $pools;
+        $this->sharedRecovery = $sharedRecovery ? SharedTierRecovery::forPools($this->pools, $writeToL1) : null;
     }
 
     #[\Override]
@@ -89,11 +96,21 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
             && (!$pool instanceof ConditionalAtomicCachePoolInterface || $pool->supportsAtomicCache()) ? $pool : null;
     }
 
-    /** @internal */
+    /**
+     * @internal
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     * @throws \RuntimeException
+     */
     public function bypassUpperTierReads(): void
     {
-        $this->l1Readable = false;
         ++$this->mutationVersion;
+        $wasReadable = $this->l1Readable;
+        $this->l1Readable = false;
+        if ($this->sharedRecovery !== null) {
+            $this->sharedRecovery->bypass();
+            $this->l1Readable = $wasReadable;
+        }
     }
 
     #[\Override]
@@ -156,6 +173,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     /**
      * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \RuntimeException
      */
     #[\Override]
     public function getItem(string $key): CacheItem
@@ -166,17 +184,19 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         }
 
         $version = $this->mutationVersion;
-        foreach ($this->readablePools() as $index => $pool) {
+        $generation = $this->sharedRecovery?->generation();
+        foreach ($this->readablePools($generation) as $index => $pool) {
             $item = $pool->getItem($key);
-            $hit = $item->isHit();
+            $hit = $item->isHit() && ($this->sharedRecovery?->permits($index, $item, $generation) ?? true);
             $this->tierMetrics?->increment(self::class, 'tier_' . $index . ($hit ? '_hits' : '_misses'));
             if (!$hit) {
                 continue;
             }
 
             $copy = $this->copyAtomicItem($item);
+            $this->sharedRecovery?->strip($copy);
             if ($index > 0 && $version === $this->mutationVersion) {
-                $this->promote($index, $copy);
+                $this->promote($index, $copy, $generation);
             }
 
             return $copy;
@@ -198,6 +218,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     /**
      * @throws \Psr\Cache\InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheBackendException
+     * @throws \RuntimeException
      */
     #[\Override]
     public function hasItem(string $key): bool
@@ -210,6 +231,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @return array<string, CacheItem>
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws \RuntimeException
      */
     #[\Override]
     public function multiFetch(array $keys): array
@@ -217,20 +239,19 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         $remaining = $keys;
         $results = [];
         $version = $this->mutationVersion;
-        foreach ($this->readablePools() as $index => $pool) {
+        $generation = $this->sharedRecovery?->generation();
+        foreach ($this->readablePools($generation) as $index => $pool) {
             if ($remaining === []) {
                 break;
             }
 
             $fetched = $pool->multiFetch($remaining);
-            [$hits, $remaining] = $this->extractHits($remaining, $fetched);
+            [$hits, $remaining] = $this->extractHits($remaining, $fetched, $index, $generation);
             $this->tierMetrics?->increment(self::class, 'tier_' . $index . '_hits', count($hits));
             $this->tierMetrics?->increment(self::class, 'tier_' . $index . '_misses', count($remaining));
-            foreach ($hits as $key => $item) {
-                $results[$key] = $item;
-            }
+            $results += $hits;
             if ($index > 0 && $hits !== [] && $version === $this->mutationVersion) {
-                $this->promote($index, $hits);
+                $this->promote($index, $hits, $generation);
             }
         }
 
@@ -245,16 +266,12 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     /**
      * @internal
      * @throws LogicException
+     * @throws CacheInvalidArgumentException
      */
     public function reconcileUpperTiers(): bool
     {
-        $upperPools = array_slice($this->pools, 0, -1);
-        if (in_array($this->pools[count($this->pools) - 1], $upperPools, true)) {
-            throw new LogicException('Recovery requires upper cache pools that are separate from the authority.');
-        }
-
         return $this->mutate(
-            static fn(): bool => array_all($upperPools, static fn(InternalCachePoolInterface $pool): bool => $pool->clear()),
+            $this->sharedRecovery !== null ? $this->sharedRecovery->reconcile(...) : $this->clearUpperTiers(...),
             reconcile: true,
         );
     }
@@ -286,17 +303,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
             return false;
         }
 
-        return $this->mutate(function () use ($item): bool {
-            $start = $this->writeStart();
-            $written = true;
-            for ($index = $start, $count = count($this->pools); $index < $count; ++$index) {
-                $written = $this->saveOneIntoPool($index, $item) && $written;
-            }
-
-            return $start === 0
-                ? $written
-                : $this->invalidateSkippedL1([$item->getKey()], $written);
-        });
+        return $this->mutate(fn(): bool => $this->writeThrough($item));
     }
 
     /**
@@ -310,7 +317,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
             return false;
         }
 
-        return $this->mutate(fn(): bool => $this->writeBatch($items));
+        return $this->mutate(fn(): bool => $this->writeThrough($items));
     }
 
     /** @param callable(InternalCachePoolInterface): bool $operation */
@@ -324,9 +331,25 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         return $success;
     }
 
+    private function canReadGeneration(?string $generation): bool
+    {
+        return $this->canReadUpperTiers() && ($this->sharedRecovery === null || $generation !== null);
+    }
+
     private function canReadUpperTiers(): bool
     {
         return $this->l1Readable && !$this->requestMemoReleased && $this->activeMutations === 0;
+    }
+
+    /** @throws LogicException */
+    private function clearUpperTiers(): bool
+    {
+        $upperPools = array_slice($this->pools, 0, -1);
+        if (in_array($this->pools[count($this->pools) - 1], $upperPools, true)) {
+            throw new LogicException('Recovery requires upper cache pools that are separate from the authority.');
+        }
+
+        return array_all($upperPools, static fn(InternalCachePoolInterface $pool): bool => $pool->clear());
     }
 
     /** @return array<int, AbstractCacheAdapter> */
@@ -341,32 +364,23 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @return array{array<string, CacheItem>, list<string>}
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
-    private function extractHits(array $wanted, array $fetched): array
+    private function extractHits(array $wanted, array $fetched, int $index, ?string $generation): array
     {
         $hits = [];
         $misses = [];
         foreach ($wanted as $key) {
             $item = $fetched[$key] ?? null;
-            if (!$item instanceof CacheItemInterface || !$item->isHit()) {
+            if (!$item instanceof CacheItemInterface || !$item->isHit()
+                || !($this->sharedRecovery?->permits($index, $item, $generation) ?? true)) {
                 $misses[] = $key;
 
                 continue;
             }
             $hits[$key] = $this->copyAtomicItem($item);
+            $this->sharedRecovery?->strip($hits[$key]);
         }
 
         return [$hits, $misses];
-    }
-
-    /**
-     * @param list<string> $keys
-     * @throws \Psr\Cache\InvalidArgumentException
-     */
-    private function invalidateSkippedL1(array $keys, bool $written): bool
-    {
-        $invalidated = $this->pools[0]->deleteItems($keys);
-
-        return $written && $invalidated;
     }
 
     /** @param callable(): bool $operation */
@@ -390,9 +404,9 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      * @throws \Psr\Cache\InvalidArgumentException
      * @throws \Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException
      */
-    private function promote(int $tierIndex, CacheItem|array $items): void
+    private function promote(int $tierIndex, CacheItem|array $items, ?string $generation): void
     {
-        if (!$this->promoteOnRead || !$this->canReadUpperTiers()) {
+        if (!$this->promoteOnRead || !$this->canReadGeneration($generation)) {
             return;
         }
         $version = $this->mutationVersion;
@@ -402,6 +416,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
                 return;
             }
         }
+        $items = $this->sharedRecovery?->stamp($items, $generation) ?? $items;
         ++$this->activeMutations;
         $index = 0;
         $saved = false;
@@ -421,9 +436,9 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     }
 
     /** @return array<int, InternalCachePoolInterface> */
-    private function readablePools(): array
+    private function readablePools(?string $generation): array
     {
-        if ($this->canReadUpperTiers()) {
+        if ($this->canReadGeneration($generation)) {
             return $this->pools;
         }
 
@@ -465,7 +480,7 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
      */
     private function savePromotion(int $index, CacheItem|array $items): bool
     {
-        $saved = is_array($items) ? $this->saveIntoPool($index, $items) : $this->saveOneIntoPool($index, $items);
+        $saved = $this->saveToPool($index, $items);
         $this->tierMetrics?->increment(
             self::class,
             'tier_' . $index . ($saved ? '_promoted_keys' : '_failed_promotion_keys'),
@@ -477,6 +492,16 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
         }
 
         return $saved;
+    }
+
+    /**
+     * @param CacheItemInterface|array<string, CacheItemInterface> $items
+     * @throws \Psr\Cache\InvalidArgumentException
+     * @throws CacheInvalidArgumentException
+     */
+    private function saveToPool(int $index, CacheItemInterface|array $items): bool
+    {
+        return is_array($items) ? $this->saveIntoPool($index, $items) : $this->saveOneIntoPool($index, $items);
     }
 
     /**
@@ -528,31 +553,27 @@ final class TieredCacheAdapter extends AbstractCacheAdapter implements Condition
     }
 
     /**
-     * @param array<string, CacheItemInterface> $items
+     * @param CacheItemInterface|array<string, CacheItemInterface> $items
      * @throws \Psr\Cache\InvalidArgumentException
+     * @throws CacheInvalidArgumentException
      */
-    private function writeBatch(array $items): bool
+    private function writeThrough(CacheItemInterface|array $items): bool
     {
-        $start = $this->writeStart();
+        $count = count($this->pools);
+        $start = $this->writeToL1 || $count === 1 ? 0 : 1;
         $written = true;
-        for ($index = $start, $count = count($this->pools); $index < $count; ++$index) {
-            $written = $this->saveIntoPool($index, $items) && $written;
+        for ($index = $start; $index < $count; ++$index) {
+            $written = $this->saveToPool($index, $items) && $written;
         }
 
         if ($start === 0) {
             return $written;
         }
 
-        $keys = array_map(
-            static fn(CacheItemInterface $item): string => $item->getKey(),
-            array_values($items),
-        );
+        $keys = is_array($items)
+            ? array_values(array_map(static fn(CacheItemInterface $item): string => $item->getKey(), $items))
+            : [$items->getKey()];
 
-        return $this->invalidateSkippedL1($keys, $written);
-    }
-
-    private function writeStart(): int
-    {
-        return $this->writeToL1 || count($this->pools) === 1 ? 0 : 1;
+        return $this->pools[0]->deleteItems($keys) && $written;
     }
 }

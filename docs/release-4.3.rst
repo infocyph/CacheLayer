@@ -32,8 +32,9 @@ Cache policies
 * ``Cache::withRequestMemo()`` confines read memoization to a request or job.
   Its callback owns a bounded first tier and shares the underlying store.
 * :doc:`adapters/tiered` documents host-controlled upper-tier read bypass
-  and recovery, plus optional per-key read promotion. Recovery clears
-  dedicated upper namespaces and preserves the final pool.
+  and recovery, plus optional per-key read promotion. Active peers with
+  bounded Array upper tiers can coordinate recovery through one standalone
+  Redis or Valkey namespace using ``sharedRecovery: true``.
 * ``Cache::coordinationCapabilities()`` describes the effective atomic adapter
   and lock domain. Detailed latency, tier, resolver, and retention metrics are
   available through ``CacheOptions(detailedMetrics: true)``.

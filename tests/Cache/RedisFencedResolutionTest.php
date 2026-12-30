@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Infocyph\CacheLayer\Tests\Cache;
 
 use Fiber;
+use Infocyph\CacheLayer\Cache\Adapter\ArrayCacheAdapter;
+use Infocyph\CacheLayer\Cache\Adapter\RedisCacheAdapter;
 use Infocyph\CacheLayer\Cache\Cache;
 use Infocyph\CacheLayer\Cache\CacheOptions;
+use Infocyph\CacheLayer\Cache\Item\CacheItem;
 use Infocyph\CacheLayer\Exceptions\CacheBackendException;
 use Infocyph\CacheLayer\Exceptions\CacheInvalidArgumentException;
 use Infocyph\CacheLayer\Tests\Support\CacheFixture;
@@ -34,6 +37,85 @@ function fencedRedisClient(string $backend): Redis
 
     return $client;
 }
+
+test('shared tier recovery rejects values promoted before a peer restored the authority', function (string $backend): void {
+    $namespace = 'tier-recovery-' . bin2hex(random_bytes(8));
+    $upper = new ArrayCacheAdapter(maxEntries: 16);
+    $peerUpper = new ArrayCacheAdapter(maxEntries: 16);
+    $authority = new RedisCacheAdapter($namespace, client: fencedRedisClient($backend));
+    $peerAuthority = new RedisCacheAdapter($namespace, client: fencedRedisClient($backend));
+    $reader = Cache::tiered(
+        [$upper, $authority],
+        writeToL1: false,
+        promoteKey: static function (string $key): bool {
+            if ($key === 'delayed' && Fiber::getCurrent() !== null) {
+                Fiber::suspend();
+            }
+
+            return true;
+        },
+        sharedRecovery: true,
+    );
+    $peer = Cache::tiered([$peerUpper, $peerAuthority], writeToL1: false, sharedRecovery: true);
+
+    try {
+        expect($peer->setMultiple(['cached' => 'old', 'delayed' => 'old', 'bulk' => 'old']))->toBeTrue()
+            ->and($reader->get('cached'))->toBe('old')
+            ->and($upper->hasItem('cached'))->toBeFalse()
+            ->and($peer->reconcileUpperTiers())->toBeTrue()
+            ->and($reader->get('cached'))->toBe('old')
+            ->and($reader->getMultiple(['bulk']))->toBe(['bulk' => 'old'])
+            ->and($upper->hasItem('cached'))->toBeTrue()
+            ->and($upper->hasItem('bulk'))->toBeTrue();
+
+        expect($peer->setTagged('tagged', 42, ['source']))->toBeTrue()
+            ->and($reader->get('tagged'))->toBe(42);
+        $tagged = $reader->getItem('tagged');
+        expect($tagged instanceof CacheItem ? array_keys($tagged->getTagGenerations()) : null)->toBe(['source'])
+            ->and($peer->invalidateTag('source'))->toBeTrue()
+            ->and($reader->get('tagged'))->toBeNull();
+
+        $read = new Fiber(fn(): mixed => $reader->get('delayed'));
+        $read->start();
+        expect($read->isSuspended())->toBeTrue();
+
+        $peer->bypassUpperTierReads();
+        expect($peer->setMultiple(['cached' => 'new', 'delayed' => 'new', 'bulk' => 'new']))->toBeTrue()
+            ->and($reader->get('cached'))->toBe('new')
+            ->and($reader->getMultiple(['bulk']))->toBe(['bulk' => 'new'])
+            ->and($peer->reconcileUpperTiers())->toBeTrue();
+
+        $read->resume();
+        expect($read->getReturn())->toBe('old')
+            ->and($upper->getItem('delayed')->get())->toBe('old')
+            ->and($reader->get('delayed'))->toBe('new')
+            ->and($reader->getMultiple(['cached', 'bulk']))->toBe(['cached' => 'new', 'bulk' => 'new']);
+
+        $item = $reader->getItem('delayed');
+        expect($item instanceof CacheItem ? $item->getTagGenerations() : null)->toBe([]);
+        $peer->bypassUpperTierReads();
+        expect($reader->reconcileUpperTiers())->toBeTrue()
+            ->and($peer->get('cached'))->toBe('new')
+            ->and($peerUpper->hasItem('cached'))->toBeTrue()
+            ->and($peer->clear())->toBeTrue()
+            ->and($peer->set('cached', 'after-clear'))->toBeTrue()
+            ->and($reader->get('cached'))->toBe('after-clear')
+            ->and($upper->getItem('cached')->get())->toBe('new');
+    } finally {
+        $peer->clear();
+    }
+})->with(['redis', 'valkey']);
+
+test('shared tier recovery requires a bounded read-through upper tier and supported authority', function (): void {
+    $redis = new RedisCacheAdapter(client: fencedRedisClient('redis'));
+    $bounded = new ArrayCacheAdapter(maxEntries: 16);
+    expect(fn(): Cache => Cache::tiered([new ArrayCacheAdapter(), $redis], writeToL1: false, sharedRecovery: true))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::tiered([$bounded, $redis], sharedRecovery: true))
+        ->toThrow(CacheInvalidArgumentException::class)
+        ->and(fn(): Cache => Cache::tiered([$bounded, new ArrayCacheAdapter()], writeToL1: false, sharedRecovery: true))
+        ->toThrow(CacheInvalidArgumentException::class);
+});
 
 test('native resolver reservations are invisible and revoked by peer mutations', function (string $backend, string $mutation): void {
     $factory = $backend === 'redis' ? Cache::redis(...) : Cache::valkey(...);
