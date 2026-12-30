@@ -483,6 +483,30 @@ test('Redis atomic counters preserve TTL, decrement, overflow, and invalid-value
         ->and($counters->get('missing'))->toBeNull();
 });
 
+test('Redis counters leave caller-owned queued work and counter state intact', function (int $mode) use (&$redisFixtureRedisClient): void {
+    $client = $redisFixtureRedisClient;
+    $counters = AtomicCounters::redis('tests', client: $client);
+    expect($counters->increment('retained', 7)->value)->toBe(7);
+
+    $client->multi($mode);
+    try {
+        $client->set('caller-work', 'ready');
+        expect(fn() => $counters->increment('refused'))->toThrow(AtomicCounterException::class)
+            ->and(fn() => $counters->delete('retained'))->toThrow(AtomicCounterException::class)
+            ->and(fn() => $counters->get('retained'))->toThrow(AtomicCounterException::class)
+            ->and(fn() => $counters->resetIfEquals('retained', 7))->toThrow(AtomicCounterException::class)
+            ->and($client->exec())->toBe([true])
+            ->and($client->get('caller-work'))->toBe('ready')
+            ->and($counters->get('refused'))->toBeNull()
+            ->and($counters->get('retained'))->toBe(7);
+    } finally {
+        if ($client->getMode() !== Redis::ATOMIC) {
+            $client->discard();
+        }
+        $client->del('caller-work');
+    }
+})->with(['transaction' => [Redis::MULTI], 'pipeline' => [Redis::PIPELINE]]);
+
 test('Redis atomic counter initialization has exactly one winner under contention', function () use ($redisHost, $redisPort, $redisPassword, &$redisFixtureRedisClient): void {
     $counters = AtomicCounters::redis('tests', client: $redisFixtureRedisClient);
     $wins = AtomicCounterProcessProbe::initializedWinners(

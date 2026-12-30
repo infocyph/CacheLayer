@@ -181,7 +181,10 @@ LUA;
     #[\Override]
     public function delete(string $key): bool
     {
-        return self::deleteSucceeded($this->client->del($this->map($key)));
+        $mapped = $this->map($key);
+        $this->assertImmediateCommands();
+
+        return self::deleteSucceeded($this->client->del($mapped));
     }
 
     /**
@@ -200,6 +203,7 @@ LUA;
 
             return $this->readCounter($reply[0]);
         }
+        $this->assertImmediateCommands();
         $this->client->clearLastError();
 
         try {
@@ -249,6 +253,14 @@ LUA;
         return is_int($result) && $result >= 0;
     }
 
+    /** @throws AtomicCounterException */
+    private function assertImmediateCommands(): void
+    {
+        if ($this->client->getMode() !== \Redis::ATOMIC) {
+            throw new AtomicCounterException('Atomic counters require a client outside a transaction or pipeline.');
+        }
+    }
+
     /**
      * @throws AtomicCounterException
      */
@@ -282,6 +294,8 @@ LUA;
      */
     private function execute(string $script, array $arguments): array|int
     {
+        $this->assertImmediateCommands();
+
         try {
             /** @var mixed $reply An injected native client can return an error or unexpected response. */
             $reply = $this->client->eval($script, $arguments, 1);

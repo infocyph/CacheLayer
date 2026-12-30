@@ -59,6 +59,9 @@ one key in its primary's hash slot. The host chooses topology, timeouts, and
 authentication. A lost response leaves the outcome uncertain. Retrying an
 increment can apply it twice.
 
+Use a client that executes commands immediately. Counter operations reject
+caller-owned transactions and pipelines before issuing a counter command.
+
 ``changeBounded($key, $by, $minimum, $maximum)`` applies a signed change only
 when its result fits the inclusive range. It returns ``null`` on rejection
 without creating or changing a counter. ``resetIfEquals($key, $expected)``
