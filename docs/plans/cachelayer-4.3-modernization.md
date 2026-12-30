@@ -1,6 +1,6 @@
 # CacheLayer 4.3 — master modernization, consistency and resource-efficiency plan
 
-Status: **IN PROGRESS.** Target CacheLayer 4.3 with optional Runwire 5.0 integration. Reassess CacheLayer's release version if the audit identifies an incompatible public contract, storage format, adapter interface, default consistency or atomic guarantee.
+Status: **RELEASE CANDIDATE QUALIFICATION.** Target CacheLayer 4.3 with optional Runwire 5.0 integration. The release checkpoint and P15 record the verified scope. Reassess CacheLayer's release version if the audit identifies an incompatible public contract, storage format, adapter interface, default consistency or atomic guarantee.
 
 Repository: infocyph/CacheLayer only. Branch: `feature/cachelayer-4.3` from `main` at `daee641ed25f974a74ac28bad8f2c0e3afbf8a88`. Latest published release observed in the baseline: 4.2 (2026-11-28). Follow `vendor/infocyph/phpforge/resources/engineering-principles.md` as installed in this checkout. Record the resolved PHPForge revision and applicable rules before implementation and recheck them at phase boundaries.
 
@@ -106,14 +106,19 @@ validates those values at the driver boundary through the shared normalizer.
 [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52702781722),
 [CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52702775484).
 
+The native boundary batch at `8489531` passed all three hosted workflows,
+its exact production archive, and the independent consumer smoke. All 41
+review threads were resolved. [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52713640627),
+[Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52713640857),
+[CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52713634284).
+
 | Remaining work | IDs | Evidence needed to close |
 | --- | --- | --- |
-| Local retention and worker lifecycle | MEM03–04, MEM08, MZ10 | Two-minute Runwire consumers and the bounded Array expiry-index cost are recorded in P15-03. Representative production-host density, connections and saturation remain qualification work. |
-| Source audit and consolidation | P01–P02, P14 | The mechanical source inventory and duplicate-method pass cover all 124 production files. Complete the remaining semantic rule dispositions and keep the measured footprint delta visible. Redis Cluster and ScyllaDB share one key-bucketing implementation. The source remains 121,404 bytes above the 547,634-byte baseline. |
-| Resource and release qualification | P03, P15–P16 | Qualify the remaining workloads and backend resource budgets, record each inventory disposition, and verify the resulting PR head. |
-| Exploratory item requiring a test environment | ADP09 | Native SQL Server evaluation needs an authorized target and PDO_SQLSRV. Keep it visible as P2 until its disposition is recorded. |
+| Resource and release qualification | P03, P15–P16 | The native Runwire HTTP workload covers warm throughput, cold readiness, worker density, and Redis load. Use the P15 results for the qualified configurations. Broader external comparators and deployment-specific workload budgets remain open. Exact-candidate package and hosted results must agree with the PR head. |
+| Source footprint goal | P01–P02, P14 | The final inventory and native boundary dispositions are recorded below. The candidate removes one production file and 184 bytes versus `8489531`. The 4.2 footprint goal remains unmet by 121,220 bytes. |
+| Exploratory item requiring a test environment | ADP09 | Open at P2. Native SQL Server evaluation needs an authorized target and PDO_SQLSRV. Supported 4.3 release qualification covers the existing native matrix. |
 
-The next batch covers Redis Cluster failover and native backend boundaries
+The `8489531` batch covers Redis Cluster failover and native backend boundaries
 (ADP02/06, ATM10–12, CNT08, SEC03–04/09–12, OBS03). EXEC-01 requires retained
 client evidence on a released phpredis build, a separate abrupt-promotion
 case, and checked outcomes for timed-out writes. DATA-03/06 and SEC-04
@@ -133,27 +138,38 @@ driver-specific timeout acceptance, and production TLS and resource settings
 remain deployment responsibilities. Redis replication determines durability
 for writes that have yet to be acknowledged by a replica.
 
+The source and resource batch covers P01–P03, P14–P16, and worker lifecycle
+(MEM03–04, MEM08, MZ10). EXEC-01 and COMPAT-02 require retaining PSR bulk
+ordering, numeric logical keys, cached nulls, deferred reads, wire records and
+injected adapter behavior. STRUCT-02/04 and PERF-02/07 require a measured
+reduction in duplicate source or intermediate allocation. Resource
+qualification uses isolated production installs, the pinned 4.2 baseline
+where contracts match, interleaved A/A and A/B repetitions, and the unchanged
+2% throughput and 2.5% control limits. Runwire owns real HTTP workers,
+connections, and request completion. ADP09 remains exploratory until a
+separate authorized SQL Server target and PDO_SQLSRV are available.
+
 ### Phase status
 
 | Phase | Scope and exit contract | State |
 | --- | --- | --- |
 | P00 | Baseline and resource measurements, dependency delta, Runwire 5.0 migration, public contracts, native matrix, version decision and reproducible budgets | Baseline and allowed Composer delta recorded. Runwire 5.0 and the hosted runtime matrix passed at `e04ea10`. Sustained budgets remain under P15. |
-| P01 | Full PHPForge audit of all production files and relevant tests/config/docs; classify actual findings and map inventory | Initial analyzer findings resolved. Full audit pending. |
-| P02 | Remove unused internals and consolidate equivalent code before feature expansion. Verify public compatibility and record production footprint deltas | Cache reads, bulk results, resolver flow, Memcached expiration and facade formatting consolidated. Remaining source areas pending. |
+| P01 | Full PHPForge audit of all production files and relevant tests/config/docs; classify actual findings and map inventory | The source register covers 123 production files and records the retained native boundaries. P02-07 handles the final bulk facade, generation validation and ScyllaDB conversion findings in this batch. |
+| P02 | Remove unused internals and consolidate equivalent code before feature expansion. Verify public compatibility and record production footprint deltas | P02-07 removes a production file and 184 bytes relative to the preceding PR head. The 4.2 footprint remains an unmet optimization goal. |
 | P03 | CPU, memory, serialization and network optimization (OPT01–25); A/A and A/B equivalence | Verified scoped cache item, native scalar, tag batch, read allocation, filesystem metadata and codec changes. Broader adapter optimization and comparative coverage remain open under P15. |
-| P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Fenced publication covers a shared non-evicting Array, SQLite-only Node peers, standalone Redis and Valkey, and a Redis Cluster primary bucket. Other adapters reject fenced mode. Wider native failure and tagged-operation qualification remains open. |
+| P04 | Native atomic coordination, conditional publication, invalidation fences and outcome classification (ATM) | Fenced publication covers a shared non-evicting Array, SQLite-only Node peers, standalone Redis and Valkey, and a Redis Cluster primary bucket. Other adapters reject fenced mode. P08-11 records retained-client failover and signed and tagged native outcomes. |
 | P05 | Explicit freshness, refresh, jitter, miss and scheduling policies (POL) | All ten policies implemented and documented. Release-wide qualification remains tracked in P14–P16. |
 | P06 | Bounded local memory, deferred buffers, metadata, storage maintenance and eviction (MEM) | Deferred budgets, Array and WeakMap capacity and tag limits, bounded expiry sweeps, opt-in Array LRU, native scalar reads, Node SQLite page and WAL settings, and isolated memoizer payload budgets are implemented. Both file adapters qualify against an externally enforced filesystem cap. |
 | P07 | Tier consistency, disposable failover, request-local read memoization (TIR) | Same-instance promotion fencing, host-controlled bypass and recovery, configurable TTLs and bounded request memos are implemented. Shared recovery covers independent bounded Array upper tiers with a common standalone Redis or Valkey authority. |
-| P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Facade batch limits and Redis/Valkey expiring pipeline limits implemented. A refused System V shared-memory write preserves prior state. Other native bound and topology audits remain open. |
+| P08 | Runtime native adapter qualification, limits and optimized bulk/script/clear paths (ADP) | Facade and backend limits plus supported topology and failure probes are recorded in P08-01–11. ADP09 remains open as separate P2 SQL Server exploration. |
 | P09 | Cluster and Node coherence, lag, outbox/replay/recovery and bounded maintenance (CLU) | SQLite-only local resolver fencing, replay ordering, optional lag bypass, bounded coalescing, and Redis and PDO retention recovery verified. Independent APCu segments require clearing each serving domain or using SQLite-only reads. |
-| P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Native primary-slot counters, exact bounds, conditional reset, optional sliding expiry, lock deadlines and effective lock scopes implemented. Further backend renewal qualification remains open. |
-| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity rotation, bounded compression, file containment, bounded PDO stream reads and Redis-compatible DSN validation verified. Driver buffering and remaining backend trust audits stay open. |
-| P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Configurable isolated entry and accounted-byte limits, TTL and failure policy, and flush-safe Fiber interleavings implemented. Longer representative worker qualification remains under P15. |
-| P13 | Optional low-overhead observability and diagnostics (OBS) | Facade metrics can be disabled. Detailed latency, tier, resolver and local retention metrics are opt-in, with OpenTelemetry export guidance. Broader timeout classification remains open. |
-| P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | `40c2ae5` passed the configured hosted and production archive gates. The file-by-file PHPForge audit and remaining native boundaries stay open. P08-10 records the follow-up review of Redis-compatible reads, script routing, and Memcached outcomes. |
-| P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | Memory, standalone Redis, SQLite-only Node and isolated DBLayer memory/PDO workloads passed the scoped throughput probes. Broader comparator, long-duration and backend resource workloads remain open. |
-| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | `97c130c` passed the hosted checks and had zero open review threads. The previous exact-head hosted and package results are in the release checkpoint. Full-plan qualification remains open. |
+| P10 | Atomic counters and locks, scope, renewal and exact integer semantics (CNT) | Native primary-slot counters, exact bounds, conditional reset, optional sliding expiry, lock deadlines and effective lock scopes implemented. P08-11 includes PDO session lock loss and counter failover boundaries. |
+| P11 | Payload security, integrity, serialization and backend trust boundaries (SEC) | Integrity rotation, bounded compression, file containment, bounded PDO stream reads, Redis-compatible DSNs and TLS identity probes passed. P08-11 records the driver buffering and deployment trust boundaries. |
+| P12 | Memoization ownership and retention, plus persistent-worker lifecycle qualification on the P00-02 Runwire baseline (MZ) | Configurable isolated entry and accounted-byte limits, TTL and failure policy, and flush-safe Fiber interleavings implemented. P15-05 adds sustained HTTP request and backend connection evidence. |
+| P13 | Optional low-overhead observability and diagnostics (OBS) | Facade metrics can be disabled. Detailed latency, tier, resolver and local retention metrics are opt-in, with OpenTelemetry export guidance. P08-11 separates verified socket timeouts and ambiguous write outcomes from cache misses. |
+| P14 | Full codebase re-audit, adversarial tests, native backend/PSR qualification and compatibility | P08-10/11 and the source register record the native trust and lifecycle boundaries. The isolated 4.3 consumer and exact hosted workflows are tracked in the release checkpoint. |
+| P15 | Comparative benchmarks, sustained resource and persistent-worker qualification | The Linux resource gate covers local, filesystem, SQLite and networked backends, plus a native Runwire HTTP workload. P15-01–06 record the measured scope and inconclusive lanes. |
+| P16 | Docs/upgrade/examples, exact-head gates, reconciliation and release readiness; human merge/tag approval | The release checkpoint records prior exact-head CI, production package, and review status. Release qualification requires those checks on the final PR head. |
 
 ## 4. PHPForge and resource optimization tracker
 
@@ -165,13 +181,13 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | OPT02 | Eliminate redundant record serialization | Native untagged scalar writes skip encoding when the caller explicitly disables the payload cap. Signing, compression, configured size checks, and other record types retain their encoded paths. |
 | OPT03 | Reduce repeated payload decoding | Closure hydration decodes Base64 once. Native payload validation checks policy and array bounds together. Other adapter decode paths remain open. |
 | OPT04 | Optimize local native-value operations | The entry-bounded Array cache supports an opt-in native read path for eligible untagged scalars. Existing encoded admission is applied to writes. |
-| OPT05 | Consolidate redundant key validation | PSR bulk facade methods now share one key-format validation pass. Other adapter paths remain open. |
+| OPT05 | Consolidate redundant key validation | P02-07 shares the bulk facade validator, preserves PSR-16 type validation order, and keeps native adapter key admission for direct callers. |
 | OPT06 | Consolidate TTL calculation | Memcached values and locks share expiration normalization. Other adapter TTL paths remain open. |
 | OPT07 | Minimize DateTime object creation | Hydrated deadlines and integer TTLs use Unix timestamps. Caller-owned mutable dates and calendar intervals retain their behavior. |
 | OPT08 | Reduce unnecessary closure allocations | Ordinary single-item reads call the pool directly and use the shared backend failure policy. Detailed metrics retain the timed call. |
 | OPT09 | Optimize non-cryptographic fingerprinting | P12-02 reuses WeakMap object identity for closures. Memoizer argument fingerprints remain `xxh128` over normalized arguments. Other fingerprinting paths remain open. |
 | OPT10 | Preserve efficient cryptographic integrity verification | Keep the existing HMAC-SHA256 envelope and constant-time comparison. Valid writes and active-key reads use one MAC. Previous-key verification runs only after the active key misses and uses the configured bounded key list. Rotation and identity-bound tests cover both paths. |
-| OPT11 | Minimize intermediate bulk-operation arrays | PSR-16 bulk reads reuse keyed PSR-6 results. Other bulk paths remain open. |
+| OPT11 | Minimize intermediate bulk-operation arrays | P02-07 reuses one keyed item map and one validated string list for PSR-16 bulk reads. A generator preserves numeric string keys and repeated keys where a PHP array would coerce them. |
 | OPT12 | Reduce tag-generation network round trips | Standalone Redis and Valkey batch cold tag creation when the native script cache is enabled. Existing generations still use `MGET`. The dedicated Redis Cluster topology remains separately scoped. |
 | OPT13 | Optimize Redis pipeline construction | Expiring Redis and Valkey writes can bound pipeline length. The default remains a single pipeline. |
 | OPT14 | Optimize Redis Cluster bucket grouping | Data and tag batches reuse the group bucket to build physical keys. The Redis 8.12 smoke passed. A validated PHP-side component probe measured +26.46% throughput. |
@@ -185,7 +201,7 @@ Apply all 13 applicable PHPForge families CORE/FLOW/PERF/COMPAT/TYPE/STRUCT/REQU
 | OPT22 | Avoid unnecessary backend initialization | Authority-only construction resolves just the final descriptor. Normal tiering still validates and initializes each configured pool. |
 | OPT23 | Consolidate adapter-level shared algorithms | Memcached bulk writes, atomic writes and locks share native expiry conversion. Other adapter algorithms remain open. |
 | OPT24 | Profile persistent-worker memory retention | The isolated Runwire 5.0 lowest and stable consumer soaks each validated 2,277 requests with 8 MiB allocated heap growth and a 10 MiB peak. The request memo retained 376 bytes after warmup across 12,000 scopes. Broader steady-state resource qualification stays under P15. |
-| OPT25 | Establish workload-specific resource regression gates | The Linux resource gate measures validated memory, standalone Redis and SQLite-only Node workloads. It enforces the 2% throughput limit once controls stabilize and accepts explicit per-worker CPU, latency, heap and RSS budgets. The existing Runwire certification retains its separate budgets. |
+| OPT25 | Establish workload-specific resource regression gates | The Linux resource gate measures validated component workloads and native Runwire HTTP workers. It enforces the 2% throughput limit with stable controls and accepts explicit CPU, latency, heap and RSS budgets. The HTTP samples also record backend connections, Redis CPU, network bytes and commands. |
 
 Prioritize core Cache/adapters/atomic/codec/lock paths (largest subsystem), then Node/Cluster and memoization ownership. Measure native batch command counts, bytes transferred, tag round trips, encode/decode/compression cost and capacity before PHP syntax micro-optimization. Keep simple paths direct, consolidate only genuinely equivalent code, retain native-specific behavior. Do not make ordinary get/set pay for advanced features that are unused. Audit all 118 baseline production files; maintain a disjoint reviewed-path register.
 
@@ -449,6 +465,7 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P02-04 | Share file and PHP-file cache coordination and tag operations | STRUCT-02–05/08, COMPAT-02, DATA-06, PERF | Shared PSR reads/deletes, tags, native locks and atomic outcomes. Each adapter retains its storage format and write validation. | Full host gate, 75 focused tests, 451 assertions, and extracted consumer passed. The consolidation saves 6,126 production source bytes. Matched file reads changed −0.30% default and −0.23% signed, with at most 0.69% A/A variation. | `a0f9eb3` |
 | P02-05 | Reuse snapshot checks and reduce bulk key allocation (OPT11/23, ATM08) | STRUCT-02–05/08, COMPAT-02, DATA-06, PERF | Tagged atomic reads, strict Redis separation, live untagged TTL refresh, and numeric logical keys including overflow and duplicate reads | 118 native-focused tests, 454 assertions, 91 facade-focused tests, 534 assertions, strict Sphinx, full host gate and extracted consumer passed. Seven matched 100-key memory samples measured +1.56% for plain keys and +1.31% for numeric keys, with A/A of −1.62% and −0.12%. Shared methods and bulk keys save 1,996 production bytes. | `54484e1` |
 | P02-06 | Share adapter operations that already have the same contract | CORE-01, STRUCT-02/04/08, COMPAT-02 | Direct and facade hits, duplicate and numeric keys, file and PHP-file storage and trust, Node tag generation, ordered cluster invalidation, and tier client validation | One inherited implementation replaces 15 hit checks and three adapter bulk-read loops. The two file formats share directory layout and expiry handling. Tier descriptors share client validation. File, Node and cluster focus passed 118 tests and 463 assertions. | Combined implementation batch |
+| P02-07 | Consolidate PSR bulk results, generation validation and native ScyllaDB reply handling | STRUCT-04/08, TYPE-01, COMPAT-02, DATA-03/06, MEM-01 | Preserve PSR argument precedence and no I/O before validation, numeric and repeated logical keys, null hits, stored tag casing rules, and native CQL reply shapes | The bulk facade uses one validated key list and one fetched item map. The codec, PDO store and facade share the existing input owner for tag generations. The native reply normalizer absorbs the internal ScyllaDB conversion class. This batch removes one type and 184 production source bytes, with two additional named methods overall. | Source and resource batch |
 | P03-02 | Reduce ordinary read allocations, cold tag commands and filesystem metadata lookups (OPT08/12/17) | PERF, DATA-02/03, SEC-04, COMPAT-02 | Backend failure and latency metrics, concurrent tag generation preservation, bounded scripts, and file clear with auxiliary records | 164 focused tests with 843 assertions, PHPStan, Psalm, strict Sphinx, full host and hosted gates, and extracted consumer passed. Seven matched samples measured +9.98% for ordinary memory reads and +0.26% with detailed metrics. Creating 301 remote tags took 1.57 ms instead of 15.83 ms on Redis and 1.74 ms instead of 15.62 ms on Valkey. A clear with 1,800 unrelated files took 0.31 ms instead of 3.42 ms. A/A differences were within 1.70%. The Redis exchange review thread is resolved. | `8f978e8` |
 | P03-01 | Avoid eager fallback items and DateTime allocation on stored expiry (OPT01/07) | PERF, CORE-02, COMPAT-02 | PSR dates and relative TTL, tag and tier hydration, native and fail-open atomic outcomes, and matched memory reads | Full host gate, 198 focused tests, 1,023 assertions, and extracted consumer passed. Seven PHP 8.5.4 samples of 120,000 validated reads measured +17.32% without expiry and +35.56% with expiry against `a0f9eb3`. A/A controls were within 0.47%. | `db9fd38` |
 | P02-07 | Share key bucketing between Redis Cluster and ScyllaDB | STRUCT-02/04/08, COMPAT-02, DATA-03 | Keep the hash, bucket count, key grouping order and physical layout for existing namespaces | Shared routing removes two private methods overall across the two adapters. The Redis Cluster and ScyllaDB adapter suites passed with the existing namespace and bucket fixtures. | Native qualification batch |
@@ -521,6 +538,8 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P15-02 | Qualify the matched production-only resource workloads (OPT25) | PERF, MEM-01, OPS, EXEC-03 | Alternating A/A and A/B on memory, standalone Redis and SQLite-only Node with identical production dependency versions | The ten-second samples validated 4,321,081 requests with stable controls. Median throughput improved 37.55% in memory, 4.74% in Redis and 23.21% in Node SQLite. Redis p99 increased 5.69%. Detailed CPU, latency and memory results follow. | `a51f6c3` runtime |
 | P15-03 | Measure the bounded Array expiry index and sustain the Runwire 5.0 consumers (MEM03, MZ10, OPT24) | MEM-01/07, PERF-07, OPS | Compare 32,000 retained short values with and without TTL across production installs. Exercise cancellation, deadlines, request memoization and deferred commits for two minutes in each Runwire lane. | The expiry index adds 1,310,432 bytes of used PHP heap for 32,000 expiring keys. Non-expiring keys retained the same heap. The sweep uses a bounded slice to avoid restarting a sparse-array scan for each entry. Across both Runwire lanes, 11,302,056 validated requests completed with 6 MiB allocated growth and an 8 MiB peak per worker. | Native qualification batch |
 | P15-04 | Qualify matched Memcached resource use after strict-read changes (ADP07, OPT25) | PERF, MEM-01, OPS | Memcached 1.6.45 on a dedicated loopback fixture, two pinned workers, three eight-second samples per lane with warmup, and identical bulk, tagged read and write/delete validation | 753,693 validated requests. Median throughput changed +1.31% with +2.30% A/A and median p99 changed from 281.72 to 250.56 microseconds. Peak allocated heap stayed at 2 MiB per worker. The five-second trial exceeded the A/A variance budget and was inconclusive. | Native qualification batch |
+| P15-05 | Qualify native Runwire 5.0 HTTP workers (MEM08, MZ10, OPT24/25) | PERF-01–07, MEM-07, OPS | Separate production installs with identical dependencies, bounded worker density and HTTP concurrency, loopback Redis, and checked successful responses | Passed at two and four workers across 1,742,711 measured requests. Throughput changed +0.77% and +1.48%, with −0.23% and +0.60% A/A. Both profiles used one Redis socket per worker and peaked at 4 MiB allocated PHP heap. | Source and resource batch |
+| P15-06 | Exercise additional supported backends with the production-only component gate (OPT25) | PERF, MEM-01, OPS | A/A and A/B comparisons for Array, APCu, file, PHP-file, SQLite PDO, and Valkey. Validate bulk ordering, tagged reads and periodic write/delete operations | All six profiles passed the recorded calibration and throughput gate across 6,742,646 validated requests. The four initially unstable paths passed on a quiet repeat. Each sample stayed within the 4 MiB heap budget. | Source and resource batch |
 | P13-02 | Opt-in operation, tier, resolver and local retention metrics (OBS02/04–06/08) | OBS-01/02, PERF, TYPE, COMPAT-02 | Backend and atomic timings, resolver failures, promotions, FIFO evictions, encoded bytes and disabled collection | Full host gate, 136 focused tests and 777 assertions, strict Sphinx, and extracted consumer passed. Matched default reads changed −0.18% without CLI OPcache and −1.24% with CLI OPcache. | `71219c6` |
 | P16-01 | Archive exclusions and extracted production consumer | CONFIG-01/02, OPS | Composer ZIP allowlist and isolated `--no-dev` consumer | Verified locally. Hosted release verification passed. | `02650f2` |
 | P16-02 | Qualify isolated consumers with the 4.3 fixture version | CONFIG-01/02, COMPAT-02, OPS | Match the path package and constraint as `4.3.x-dev`. Compare installed source against the checked archive before smoke, interoperability and Runwire runs. | Full host gate and exact archive smoke passed. Local fixtures checked the `b528688` source byte-for-byte. The PSR suites ran 338 tests with 469 assertions and two existing skips. Both Runwire 5.0 lanes validated 2,277 requests each. | `4b94d1e` |
@@ -529,6 +548,7 @@ One coherent batch per commit, tracker synchronized. Before batch identify sourc
 | P16-05 | Qualify standalone resolver fencing | EXEC-03, CONFIG-01/02, COMPAT-02 | Exact Composer archive, hosted native checks and review reconciliation | The 184,289-byte archive matched the 122 production PHP files. The clean consumer and all three hosted workflows passed. All 29 review threads were resolved. | `40c2ae5` |
 | P16-06 | Qualify trait publication and assess Psalm review | EXEC-03, FLOW-02, TYPE, COMPAT-02 | Exact production package, hosted checks, clear races, and native mixed results | The clean package and all hosted workflows passed. The standalone consumer cached null, false, arrays and object identity. The review identified the deliberately mixed producer result and was resolved after that check. | `6aae099` |
 | P16-07 | Qualify per-key tier admission and native counter mode rejection | EXEC-03, FLOW-02, COMPAT-02, OPS | Exact Composer archives, hosted workflows and review reconciliation | Both revisions passed all three hosted workflows and their isolated production consumers. The latest 184,834-byte archive matched 122 runtime PHP files, with all 30 review threads resolved. | `09bfa7c`, `97c130c` |
+| P16-08 | Qualify the source and resource candidate | EXEC-03, CONFIG-01/02, COMPAT-02, OPS | PHPForge, isolated PSR and Scylla checks, exact production archive, all hosted workflows, current reviews | The local native, analyzer, lowest Rector, documentation and independent PSR checks passed. Verify the corresponding production archive and hosted workflows against the current PR head. | [PR #39](https://github.com/infocyph/CacheLayer/pull/39/checks) |
 
 For every completed ID record canonical batch, existing/new contract, native support matrix, touched paths/tests, source and runtime resource delta, evidence revision/workflow, unresolved limitations and approved compatibility decisions. Reconcile all 106 IDs + 25 OPT before release. Document external blockers without adding dependencies, changing another repo or pretending unavailable native coverage.
 
@@ -637,6 +657,97 @@ Throughput improved 35.49% in memory, 9.36% in dedicated Redis and 20.88% in
 SQLite-only Node. Control variation was +1.33%, −0.56%, and +0.18%,
 respectively. Each lane stayed within the 4 MiB heap budget.
 
+#### P15-05 native HTTP worker profiles
+
+The reference is the archived `8489531` runtime. The candidate is the source
+and resource batch, installed in a separate production-only consumer. Both
+use Runwire 5.0, opis/closure 4.5.0, PSR Cache 3.0.0 and PSR Simple Cache
+3.0.0. Measurements used PHP 8.5.4 with CLI OPcache on Linux 7.0.0 on an
+AMD Ryzen AI 9 HX 370. Clients and Runwire workers ran on separate pinned
+cores. The Redis 8.12 fixture had its own core and was reached through
+phpredis 6.2.0. Each request checked an ordered eight-item batch, a tagged
+read and the current request memo. Every eighth request validated a
+deferred commit and readback. The host opens one Redis connection per worker.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 taskset -c 4-7 python3 tools/release/resource-gate.py runwire-http \
+  --reference /path/to/reference/vendor/autoload.php \
+  --candidate /path/to/candidate/vendor/autoload.php \
+  --cpus 1 2 --workers 2 --clients 8 --redis-port 17640 --seconds 8 \
+  --max-peak-heap 8388608 --output /tmp/cachelayer-runwire-http.json
+```
+
+Use a dedicated test Redis server on loopback. The driver measures HTTP
+latency on keep-alive connections, PHP CPU across the supervisor and
+workers, peak worker RSS via Linux, and aggregate Redis counters over the
+same interval. The three interleaved rotations start fresh workers and
+include three seconds of warmup per sample. Gate decisions use validated
+requests, measured heap and the existing A/A and A/B limits.
+
+| Profile | Window | Validated requests | A/A RPM | A/B RPM | Candidate RPM | Candidate p50/p95/p99 ms | Peak PHP heap | Redis sockets |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 2 workers, 8 clients | 8 s | 441,089 | −0.23% | +0.77% | 374,640 | 1.11 / 2.41 / 3.12 | 4 MiB | 2 |
+| 4 workers, 24 clients | 15 s | 1,301,622 | +0.60% | +1.48% | 594,592 | 2.13 / 5.00 / 6.90 | 4 MiB | 4 |
+
+The two-worker trial passed. Its candidate reached readiness in 68 ms, used
+150 µs of PHP CPU and 65 µs of Redis CPU per successful request, and used
+24,292 KiB median peak worker RSS. The measured Redis load averaged 11.35
+commands and 4,477 bytes per request. Median p99 rose from 2.87 to 3.12 ms.
+The four-worker repeat passed after the initial eight-second trial exceeded
+the A/A limit at +2.83%. It reached readiness in 70 ms, used 191 µs of PHP
+CPU and 65 µs of Redis CPU per request, and used 24,312 KiB median peak
+worker RSS. Redis command and byte rates per request were nearly identical
+at both densities. The four-worker median p99 fell from 7.67 to 6.90 ms.
+Higher offered load increased throughput and queueing latency in this
+fixture. Production network, topology, and traffic determine the
+deployment's worker and latency budgets.
+
+The two-minute candidate HTTP soak validated 577,623 requests through two
+workers and eight clients. It observed two Redis sockets, a 4 MiB PHP heap
+peak and a 24,316 KiB maximum peak worker RSS. Every measured response
+passed the cache, request-scope and deferred-write checks. The soak ran
+alongside local component qualification and provides retention and
+correctness evidence.
+
+#### P15-06 component profiles
+
+The component workload uses `resource-gate.py` with `memory`, `apcu`,
+`file`, `php-files`, `sqlite`, or `valkey` and the same production dependency
+versions as the prior PR head. It gives each sample an isolated namespace or
+filesystem root. The gate runs CLI APCu for the APCu profile. The Valkey
+profile uses the `IC_VALKEY_PORT` and `IC_VALKEY_PASSWORD` test settings.
+Each candidate sample used 2 MiB peak allocated heap within the 4 MiB budget.
+
+| Backend | Window | Validated requests | A/A RPM | A/B RPM | Median p99 µs, reference to candidate |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Array | 12 s | 2,174,268 | +0.08% | +0.29% | 67.89 to 74.66 |
+| APCu | 12 s | 2,012,030 | +0.48% | +0.89% | 74.90 to 77.67 |
+| File | 12 s | 780,435 | +0.12% | +0.69% | 197.78 to 172.65 |
+| PHP-file | 8 s | 355,781 | +0.78% | +34.19% | 363.10 to 291.29 |
+| SQLite PDO | 12 s | 1,125,976 | +0.73% | +0.35% | 141.21 to 115.42 |
+| Valkey | 8 s | 294,156 | −0.37% | +43.50% | 429.58 to 246.45 |
+
+The first four-path repeat reported a throughput loss while the HTTP soak
+was active. Those losses did not reproduce when the component probes ran
+without the HTTP load. The PHP-file and Valkey controls had wider variation
+between individual windows. Their median results pass the recorded gate.
+Use those rows as fixture-specific observations when estimating a deployment
+budget. The prior release probes cover standalone Redis, Memcached,
+SQLite-only Node, and downstream DBLayer. Native CQL and LWT verification
+here used ScyllaDB 2026.3 with the pinned PHP 8.6 driver and the same
+driver reply conversion in the candidate. Independent PSR-6 and PSR-16
+consumer suites passed 338 tests and 469 assertions with the two existing
+long-key skips.
+
+Twelve fresh PHP processes per lane measured autoload and the first validated
+Array set/read with CLI OPcache. Compared with `8489531`, median wall time
+changed from 14.09 to 13.75 ms and CPU from 14.09 to 13.76 ms. Both loaded
+26 CacheLayer source files and peaked at 2 MiB PHP heap. OPcache used
+9,719,144 and 9,719,360 bytes respectively. The earlier 4.2 consumer used
+21 source files, 2 MiB heap and 9,564,800 OPcache bytes, and completed
+the same check in 10.23 ms median wall time. These cold-process figures
+carry the cumulative bootstrap cost of the 4.3 runtime.
+
 The exact `a51f6c3` hosted runs passed all three workflows. The lock audit
 reported no security advisories. Its two abandoned development packages are
 `doctrine/annotations` and `tomasvotruba/cognitive-complexity`, retained under
@@ -649,16 +760,17 @@ The `e8204b1` follow-up passed Release Verification and CodeQL. Security &
 Standards identified a Rector 2.9.2 rewrite in the three lowest-dependency QA
 lanes. [Release Verification](https://github.com/infocyph/CacheLayer/actions/runs/52502802587), [Security & Standards](https://github.com/infocyph/CacheLayer/actions/runs/52502803264), [CodeQL](https://github.com/infocyph/CacheLayer/actions/runs/52502794283).
 
-The 122 production files all passed the automated source gates. The register
-below records disjoint source paths and the targeted behavior checks in this
-plan. The file-by-file engineering-rule review remains in progress.
+The source and resource batch inventories 123 production PHP files. The file
+and method inventory is mechanical. The following register records the
+semantic and native evidence by owner. PHPStan and Psalm use the installed
+PHPForge configuration. The isolated package excludes the resource tools.
 
 | Source path | PHP files | Targeted evidence |
 | --- | ---: | --- |
-| `src/Cache/Adapter/` | 34 | P04, P06, P08 and P11 native storage, capacity, conditional operations and payload checks |
+| `src/Cache/Adapter/` | 35 | TYPE, SEC, DATA, STRUCT. Native mutation and authentication stay scoped to the authorities qualified in P04, P08 and P11. Keep native tag rotation entry points because their backends own different publication guarantees. P02-07 consolidates driver conversion and generation validation. |
 | `src/Cache/Lock/` | 9 | P10 native leases, lock budgets and ownership |
-| Other `src/Cache/` | 18 | P02, P03, P05, P07 and P13 facade, freshness, tier, request-scope and metrics checks |
-| `src/Cluster/` | 26 | P09 invalidation, cursors, replay, lag and retention |
+| Other `src/Cache/` | 18 | COMPAT, MEM, OBS. P02 checks key order, null hits, duplicate keys, batch reads and scoped metrics. P05 and P07 cover resolver and tier publication authority. |
+| `src/Cluster/` | 26 | DATA, OBS, OPS. P09 covers invalidation order, cursors, replay, lag and retention. Keep the outbox transaction and direct coordinator publication under their respective owners. |
 | `src/Counter/` | 5 | P10 exact native integer mutation and expiry |
 | `src/Memoize/` | 5 | P12 request ownership, expiry, bounded buckets and Fiber interleavings |
 | `src/Node/` | 11 | P04, P06 and P09 SQLite storage, replay and publication fencing |
@@ -668,8 +780,8 @@ plan. The file-by-file engineering-rule review remains in progress.
 ## 9. Open risks and decisions
 
 - CacheLayer 4.3 remains the proposed compatible target for DBLayer's `^4.2` range. Incompatible adapter, record, default or atomic contracts require a CacheLayer major-version decision, a migration plan and consumer compatibility evidence.
-- Production baseline is 547,634 bytes, 118 PHP files, 117 named types, and 987 named functions or methods. The current batch totals 669,038 production PHP bytes across 124 files. The shared bucketing code removes two private methods overall. The source grows by 2,656 bytes over `067413c` with the strict native outcomes and script-cache support. The byte reduction target remains open.
+- Production baseline is 547,634 bytes, 118 PHP files, 117 named types, and 987 named functions or methods. The source and resource batch totals 668,854 production PHP bytes across 123 files, 122 named types and 1,134 named functions or methods. It saves 184 bytes versus `8489531`. Capacity and fencing, authenticated native outcomes, and cluster and counter validation account for retained implementation growth. The candidate exceeds the original footprint goal by 121,220 bytes.
 - Strict key invalidation and lock-to-publication fencing may be impossible across independent backend domains. Scope guarantees to actual authority, reject unsupported strict operation, preserve documented eventual disposable-cache modes.
 - Scylla [v1.5.1](https://github.com/he4rt/scylladb-php-driver/releases/tag/v1.5.1) has PHP 8.4 and 8.5 Ubuntu binaries. The pinned source preset passed real CQL and LWT against ScyllaDB 2026.2 locally and in the [PHP 8.6 hosted lane](https://github.com/infocyph/CacheLayer/actions/runs/52243557159/job/161558348506) at `84e76dc`. The existing PHP 8.6 lowest MongoDB dependencies still require native qualification before the current exception can be removed.
 - Authenticated encryption, SQL Server atomics, adaptive refresh and other P2 candidates must earn scope, complexity and dependency-free implementation; preserve explicit disposition.
-- Continue with the source audit and consolidation. Release decisions require the remaining native, performance and exact-revision hosted evidence.
+- Keep broader comparator and deployment-specific resource results scoped to the configurations measured in P15. Exact-revision package, consumer and hosted evidence remain required.

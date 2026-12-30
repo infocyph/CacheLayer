@@ -14,16 +14,10 @@ if ($seconds < 1) {
 }
 $namespace = 'resource-gate-' . bin2hex(random_bytes(8));
 $directory = sys_get_temp_dir() . '/' . $namespace;
-$memcachedPort = getenv('IC_MEMCACHED_PORT');
-$memcachedPort = in_array($memcachedPort, [false, ''], true) ? 11211 : (int) $memcachedPort;
-
-$cache = match ($backend) {
-    'memory' => Cache::memory($namespace),
-    'redis' => Cache::redis($namespace, client: resourceRedisClient()),
-    'memcached' => Cache::memcached($namespace, [['127.0.0.1', $memcachedPort, 0]]),
-    'node' => NodeCache::create(new NodeCacheConfig($directory . '/node.sqlite', $namespace, apcuEnabled: false)),
-    default => throw new RuntimeException('Unknown resource workload backend.'),
-};
+$filesystem = in_array($backend, ['file', 'php-files', 'sqlite', 'node'], true);
+if ($filesystem && !mkdir($directory, 0700)) {
+    throw new RuntimeException('Unable to create the isolated resource workload directory.');
+}
 
 $keys = array_map(static fn(int $index): string => 'report-' . $index, range(0, 47));
 $expected = ['state' => 'ready', 'count' => 3];
@@ -32,7 +26,21 @@ $groups = array_chunk($keys, 8);
 $resolver = static fn(): string => 'source';
 $double = static fn(int $count): int => $count * 2;
 
+$cache = null;
+
 try {
+    $cache = match ($backend) {
+        'memory' => Cache::memory($namespace),
+        'apcu' => Cache::apcu($namespace),
+        'file' => Cache::file($namespace, $directory),
+        'php-files' => Cache::phpFiles($namespace, $directory),
+        'sqlite' => Cache::sqlite($namespace, $directory . '/cache.sqlite'),
+        'redis' => Cache::redis($namespace, client: resourceRedisClient('REDIS', 6379)),
+        'valkey' => Cache::valkey($namespace, client: resourceRedisClient('VALKEY', 6380)),
+        'memcached' => Cache::memcached($namespace, [['127.0.0.1', resourcePort('IC_MEMCACHED_PORT', 11211), 0]]),
+        'node' => NodeCache::create(new NodeCacheConfig($directory . '/node.sqlite', $namespace, apcuEnabled: false)),
+        default => throw new RuntimeException('Unknown resource workload backend.'),
+    };
     if (!$cache->setMultiple($values, 600) || !$cache->setTagged('report-group', 'group', ['reports'], 600)) {
         throw new RuntimeException('Unable to seed the resource workload.');
     }
@@ -95,6 +103,7 @@ try {
         'requests' => $successful,
         'rpm' => $successful * 60_000_000_000 / ($end - $warmupEnd),
         'cpu_us_per_request' => ($cpuEnd - $cpuStart) / $successful,
+        'p50_us' => $latencies[(int) floor($last * 0.50)],
         'p95_us' => $latencies[(int) floor($last * 0.95)],
         'p99_us' => $latencies[(int) floor($last * 0.99)],
         'peak_heap' => memory_get_peak_usage(true),
@@ -102,25 +111,31 @@ try {
     ], JSON_THROW_ON_ERROR) . PHP_EOL);
 } finally {
     if ($backend === 'memcached') {
-        $cache->deleteMultiple([...$keys, 'report-group', 'cached-source', 'short']);
+        $cache?->deleteMultiple([...$keys, 'report-group', 'cached-source', 'short']);
     }
-    $cache->clear();
-    unset($cache);
-    if ($backend === 'node') {
-        $files = glob($directory . '/*');
-        foreach ($files === false ? [] : $files as $file) {
-            unlink($file);
+    if ($filesystem) {
+        unset($cache);
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        for ($files->rewind(); $files->valid(); $files->next()) {
+            $file = $files->getSubIterator();
+            if ($file instanceof RecursiveDirectoryIterator) {
+                $file->isDir() && !$file->isLink() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
         }
         rmdir($directory);
+    } else {
+        $cache?->clear();
     }
 }
 
 /** @throws RuntimeException */
-function resourceRedisClient(): Redis
+function resourceRedisClient(string $backend, int $defaultPort): Redis
 {
-    $configuredPort = getenv('IC_REDIS_PORT');
-    $port = $configuredPort === false || $configuredPort === '' ? 6379 : (int) $configuredPort;
-    $password = getenv('IC_REDIS_PASSWORD');
+    $port = resourcePort("IC_{$backend}_PORT", $defaultPort);
+    $password = getenv("IC_{$backend}_PASSWORD");
     $client = new Redis();
     if (!$client->connect('127.0.0.1', $port, 1.0)
         || (is_string($password) && $password !== '' && !$client->auth($password))
@@ -129,6 +144,13 @@ function resourceRedisClient(): Redis
     }
 
     return $client;
+}
+
+function resourcePort(string $variable, int $default): int
+{
+    $configuredPort = getenv($variable);
+
+    return $configuredPort === false || $configuredPort === '' ? $default : (int) $configuredPort;
 }
 
 /** @throws RuntimeException */

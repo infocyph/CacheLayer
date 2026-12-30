@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Infocyph\CacheLayer\Cache\Adapter;
 
+use Infocyph\CacheLayer\Cache\CacheInput;
 use PDO;
 use PDOException;
 use RuntimeException;
@@ -37,7 +38,7 @@ final class PdoTagGenerationStore
         $generations = [];
         $missing = [];
         foreach ($tags as $tag) {
-            $generation = self::normalize($stored[$tag] ?? null);
+            $generation = CacheInput::normalizeGeneration($stored[$tag] ?? null);
             if ($generation !== null) {
                 $generations[$tag] = $generation;
 
@@ -56,7 +57,7 @@ final class PdoTagGenerationStore
         self::insertMissing($pdo, $driver, $table, $namespace, $missing);
         $actual = self::fetch($pdo, $table, $namespace, array_column($missing, 0));
         foreach ($missing as [$tag]) {
-            $generation = self::normalize($actual[$tag] ?? null);
+            $generation = CacheInput::normalizeGeneration($actual[$tag] ?? null);
             if ($generation === null) {
                 throw new RuntimeException('Unable to initialize PDO tag generation.');
             }
@@ -103,7 +104,7 @@ final class PdoTagGenerationStore
             $pdo->prepare("INSERT INTO {$table} (namespace, kind, cache_key, payload, expires) VALUES (?, ?, ?, ?, NULL)")
                 ->execute([$namespace, self::KIND_TAG, $tag, $value]);
         } catch (PDOException $failure) {
-            if (self::normalize(self::fetch($pdo, $table, $namespace, [$tag])[$tag] ?? null) === null) {
+            if (CacheInput::normalizeGeneration(self::fetch($pdo, $table, $namespace, [$tag])[$tag] ?? null) === null) {
                 throw $failure;
             }
         }
@@ -142,12 +143,5 @@ final class PdoTagGenerationStore
             }
             $pdo->prepare($sql . $values . ' ' . $conflict)->execute($parameters);
         }
-    }
-
-    private static function normalize(mixed $value): ?string
-    {
-        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value)
-            ? strtolower($value)
-            : null;
     }
 }

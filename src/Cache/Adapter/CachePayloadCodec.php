@@ -141,12 +141,6 @@ final readonly class CachePayloadCodec
         return $encoded;
     }
 
-    /** @phpstan-assert-if-true =string $value */
-    private static function isGeneration(mixed $value): bool
-    {
-        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value);
-    }
-
     /**
      * @throws InvalidArgumentException
      */
@@ -284,7 +278,7 @@ final readonly class CachePayloadCodec
             return null;
         }
         $namespaceGeneration = $decoded['namespace'] ?? null;
-        if ($namespaceGeneration !== null && !self::isGeneration($namespaceGeneration)) {
+        if ($namespaceGeneration !== null && !CacheInput::isGeneration($namespaceGeneration)) {
             return null;
         }
 
@@ -294,7 +288,7 @@ final readonly class CachePayloadCodec
         }
 
         foreach ($tags as $generation) {
-            if (!self::isGeneration($generation)) {
+            if (!CacheInput::isGeneration($generation)) {
                 return null;
             }
         }

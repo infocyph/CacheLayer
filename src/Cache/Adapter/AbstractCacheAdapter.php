@@ -211,7 +211,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     protected static function isGeneration(mixed $value): bool
     {
-        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value);
+        return CacheInput::isGeneration($value);
     }
 
     protected static function newGeneration(): string
@@ -235,11 +235,7 @@ abstract class AbstractCacheAdapter implements CacheItemPoolInterface, InternalC
 
     protected static function normalizeGeneration(mixed $value): ?string
     {
-        if (!is_string($value) || strlen($value) !== 32 || !ctype_xdigit($value)) {
-            return null;
-        }
-
-        return strtolower($value);
+        return CacheInput::normalizeGeneration($value);
     }
 
     protected function decodeRecordFromBase64(string $payload, ?string $key = null): ?CacheRecord

@@ -178,6 +178,42 @@ final class AdapterValueNormalizer
         }
     }
 
+    public static function scyllaExpiry(mixed $value): ?int
+    {
+        if (is_object($value)) {
+            if (is_callable([$value, 'toInt'])) {
+                return self::nativeInteger($value->toInt());
+            }
+            if (is_callable([$value, '__toString'])) {
+                $value = (string) $value;
+            }
+        }
+
+        return is_float($value) || is_numeric($value) ? (int) $value : null;
+    }
+
+    public static function scyllaString(mixed $value): ?string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if (is_object($value) && is_callable([$value, 'toBinaryString'])) {
+            return self::nullableString($value->toBinaryString());
+        }
+
+        if (is_object($value) && is_callable([$value, '__toString'])) {
+            return (string) $value;
+        }
+
+        return null;
+    }
+
+    private static function nativeInteger(mixed $value): ?int
+    {
+        return is_int($value) ? $value : null;
+    }
+
     /**
      * @phpstan-return array<string, mixed>|null
      * @param object $value The value argument.

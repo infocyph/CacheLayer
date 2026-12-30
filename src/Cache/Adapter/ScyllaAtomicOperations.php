@@ -176,7 +176,7 @@ trait ScyllaAtomicOperations
         if ($row === null) {
             return null;
         }
-        $payload = ScyllaValueNormalizer::string($row['payload'] ?? null);
+        $payload = AdapterValueNormalizer::scyllaString($row['payload'] ?? null);
         if ($payload === null) {
             throw new RuntimeException('ScyllaDB atomic read returned an invalid payload.');
         }
@@ -189,7 +189,7 @@ trait ScyllaAtomicOperations
     {
         for ($bucket = 0; $bucket < $this->bucketCount; ++$bucket) {
             foreach ($this->queryRows("SELECT ckey FROM {$this->qualifiedTable} WHERE ns = ? AND bucket = ?", [$this->ns, $bucket]) as $row) {
-                $key = ScyllaValueNormalizer::string($row['ckey'] ?? null);
+                $key = AdapterValueNormalizer::scyllaString($row['ckey'] ?? null);
                 if ($key === null) {
                     throw new RuntimeException('ScyllaDB atomic clear returned an invalid key.');
                 }

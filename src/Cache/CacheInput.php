@@ -72,6 +72,12 @@ final class CacheInput
         return $groups;
     }
 
+    /** @phpstan-assert-if-true =string $value */
+    public static function isGeneration(mixed $value): bool
+    {
+        return is_string($value) && strlen($value) === 32 && ctype_xdigit($value);
+    }
+
     public static function jitteredTtl(?int $ttl, ?int $percent): ?int
     {
         if ($ttl === null || $ttl <= 1 || $percent === 0) {
@@ -96,22 +102,26 @@ final class CacheInput
     }
 
     /**
-     * @param array<array-key, mixed> $keys
+     * @param iterable<mixed> $keys
      * @return list<string>
      * @throws CacheInvalidArgumentException
      */
-    public static function keys(array $keys, ?int $maximum = null): array
+    public static function keys(iterable $keys, ?int $maximum = null, bool $checkTypesFirst = false): array
     {
-        if ($maximum !== null) {
-            self::limitKeys($keys, $maximum);
-        }
         $validated = [];
-        foreach ($keys as $key) {
+        foreach (self::boundedBatch($keys, $maximum) as $key) {
             if (!is_string($key)) {
                 throw new CacheInvalidArgumentException('Cache keys must be strings.');
             }
-            self::key($key);
+            if (!$checkTypesFirst) {
+                self::key($key);
+            }
             $validated[] = $key;
+        }
+        if ($checkTypesFirst) {
+            foreach ($validated as $key) {
+                self::key($key);
+            }
         }
 
         return $validated;
@@ -128,26 +138,6 @@ final class CacheInput
         }
     }
 
-    /**
-     * Collect string keys for the facade's bulk validation.
-     *
-     * @param iterable<mixed> $keys
-     * @return list<string>
-     * @throws CacheInvalidArgumentException
-     */
-    public static function materializeKeys(iterable $keys): array
-    {
-        $materialized = [];
-        foreach ($keys as $key) {
-            if (!is_string($key)) {
-                throw new CacheInvalidArgumentException('Cache keys must be strings.');
-            }
-            $materialized[] = $key;
-        }
-
-        return $materialized;
-    }
-
     /** @throws CacheInvalidArgumentException */
     public static function namespace(string $namespace): string
     {
@@ -160,6 +150,11 @@ final class CacheInput
         }
 
         return $namespace;
+    }
+
+    public static function normalizeGeneration(mixed $value): ?string
+    {
+        return self::isGeneration($value) ? strtolower($value) : null;
     }
 
     /** @throws CacheInvalidArgumentException */

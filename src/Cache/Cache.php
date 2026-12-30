@@ -566,12 +566,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function deleteItems(array $keys): bool
     {
-        $keys = CacheInput::keys($keys, $this->options->maxBatchKeys);
-        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys), 'delete_batch');
-        $this->metric('delete_batch');
-        $this->metric('delete_batch_keys', count($keys));
-
-        return $deleted;
+        return $this->deleteKeys(CacheInput::keys($keys, $this->options->maxBatchKeys));
     }
 
     /**
@@ -581,7 +576,7 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function deleteMultiple(iterable $keys): bool
     {
-        return $this->deleteItems(CacheInput::materializeKeys(CacheInput::boundedBatch($keys, $this->options->maxBatchKeys)));
+        return $this->deleteKeys(CacheInput::keys($keys, $this->options->maxBatchKeys, checkTypesFirst: true));
     }
 
     #[\Override]
@@ -650,30 +645,8 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     public function getItems(array $keys = []): iterable
     {
         $keys = CacheInput::keys($keys, $this->options->maxBatchKeys);
-        if ($keys === []) {
-            return [];
-        }
 
-        $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), [], 'read_batch');
-        $byKey = [];
-        foreach ($fetched as $item) {
-            $byKey[$item->getKey()] = $item;
-        }
-        $items = [];
-        foreach ($keys as $key) {
-            $items[$key] = $byKey[$key] ?? $this->miss($key);
-        }
-        $items = $this->validateTagSnapshots($items);
-        $hits = 0;
-        foreach ($items as $item) {
-            $hits += $item->isHit() ? 1 : 0;
-        }
-        $this->metric('get_batch');
-        $this->metric('get_batch_keys', count($keys));
-        $this->metric('get_batch_hits', $hits);
-        $this->metric('get_batch_misses', count($keys) - $hits);
-
-        return CacheBatchResults::items($keys, $items);
+        return CacheBatchResults::items($keys, $this->fetchItems($keys));
     }
 
     /**
@@ -683,9 +656,9 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
     #[\Override]
     public function getMultiple(iterable $keys, mixed $default = null): iterable
     {
-        $keys = CacheInput::materializeKeys(CacheInput::boundedBatch($keys, $this->options->maxBatchKeys));
+        $keys = CacheInput::keys($keys, $this->options->maxBatchKeys, checkTypesFirst: true);
 
-        return CacheBatchResults::values($keys, $this->getItems($keys), $default);
+        return CacheBatchResults::values($keys, $this->fetchItems($keys), $default);
     }
 
     /**
@@ -1028,14 +1001,63 @@ final class Cache implements AuthenticationStateCacheInterface, AtomicCacheProvi
 
         $generations = [];
         foreach ($tags as $tag) {
-            $generation = $stored[$tag] ?? null;
-            if (!is_string($generation) || strlen($generation) !== 32 || !ctype_xdigit($generation)) {
+            $generation = CacheInput::normalizeGeneration($stored[$tag] ?? null);
+            if ($generation === null) {
                 return null;
             }
-            $generations[$tag] = strtolower($generation);
+            $generations[$tag] = $generation;
         }
 
         return $generations;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @throws CacheBackendException
+     */
+    private function deleteKeys(array $keys): bool
+    {
+        $deleted = $this->backendBool(fn(): bool => $this->adapter->deleteItems($keys), 'delete_batch');
+        $this->metric('delete_batch');
+        $this->metric('delete_batch_keys', count($keys));
+
+        return $deleted;
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<int|string, CacheItemInterface>
+     * @throws CacheBackendException
+     * @throws CacheInvalidArgumentException
+     */
+    private function fetchItems(array $keys): array
+    {
+        if ($keys === []) {
+            return [];
+        }
+
+        $fetched = $this->backend(fn(): array => iterator_to_array($this->adapter->getItems($keys)), [], 'read_batch');
+        $byKey = [];
+        foreach ($fetched as $item) {
+            $byKey[$item->getKey()] = $item;
+        }
+        $items = [];
+        foreach ($keys as $key) {
+            $items[$key] = $byKey[$key] ?? $this->miss($key);
+        }
+        $items = $this->validateTagSnapshots($items);
+        if ($this->metrics !== null) {
+            $hits = 0;
+            foreach ($items as $item) {
+                $hits += $item->isHit() ? 1 : 0;
+            }
+            $this->metric('get_batch');
+            $this->metric('get_batch_keys', count($keys));
+            $this->metric('get_batch_hits', $hits);
+            $this->metric('get_batch_misses', count($keys) - $hits);
+        }
+
+        return $items;
     }
 
     /**

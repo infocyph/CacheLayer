@@ -143,12 +143,12 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
             return $this->genericMiss($key);
         }
 
-        $expiresAt = ScyllaValueNormalizer::expiry($row['expires'] ?? null);
+        $expiresAt = AdapterValueNormalizer::scyllaExpiry($row['expires'] ?? null);
         if ($expiresAt !== null && $expiresAt <= time()) {
             return $this->genericMiss($key);
         }
 
-        $payload = ScyllaValueNormalizer::string($row['payload'] ?? null);
+        $payload = AdapterValueNormalizer::scyllaString($row['payload'] ?? null);
 
         return $this->genericFromStateBlob($key, $payload ?? false);
     }
@@ -219,8 +219,8 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
                 [$this->ns, $bucket, ...$group],
             );
             foreach ($rows as $row) {
-                $tag = ScyllaValueNormalizer::string($row['tag'] ?? null);
-                $generation = ScyllaValueNormalizer::string($row['generation'] ?? null);
+                $tag = AdapterValueNormalizer::scyllaString($row['tag'] ?? null);
+                $generation = AdapterValueNormalizer::scyllaString($row['generation'] ?? null);
                 $generation = self::normalizeGeneration($generation);
                 if ($tag !== null && $generation !== null) {
                     $generations[$tag] = $generation;
@@ -449,7 +449,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         );
         $byKey = [];
         foreach ($rows as $row) {
-            $physical = ScyllaValueNormalizer::string($row['ckey'] ?? null);
+            $physical = AdapterValueNormalizer::scyllaString($row['ckey'] ?? null);
             if ($physical !== null) {
                 $byKey[$physical] = $row;
             }
@@ -458,7 +458,7 @@ final class ScyllaDbCacheAdapter extends AbstractCacheAdapter implements Conditi
         $items = [];
         foreach ($keys as $key) {
             $row = $byKey[$this->mapData($key)] ?? null;
-            $items[$key] = $this->genericFromStateBlob($key, $row === null ? null : (ScyllaValueNormalizer::string($row['payload'] ?? null) ?? false));
+            $items[$key] = $this->genericFromStateBlob($key, $row === null ? null : (AdapterValueNormalizer::scyllaString($row['payload'] ?? null) ?? false));
         }
 
         return $items;

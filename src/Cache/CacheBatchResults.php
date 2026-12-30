@@ -102,12 +102,12 @@ final class CacheBatchResults
 
     /**
      * @param list<string> $keys
-     * @param iterable<string, CacheItemInterface> $items
+     * @param array<int|string, CacheItemInterface> $items
      * @return iterable<string, mixed>
      */
-    public static function values(array $keys, iterable $items, mixed $default): iterable
+    public static function values(array $keys, array $items, mixed $default): iterable
     {
-        if (is_array($items)) {
+        if (!self::requiresKeyPreservation($keys)) {
             $values = [];
             foreach ($keys as $key) {
                 $item = $items[$key];
@@ -117,8 +117,9 @@ final class CacheBatchResults
             return $values;
         }
 
-        return (static function () use ($items, $default): \Generator {
-            foreach ($items as $key => $item) {
+        return (static function () use ($keys, $items, $default): \Generator {
+            foreach ($keys as $key) {
+                $item = $items[$key];
                 yield $key => $item->isHit() ? $item->get() : $default;
             }
         })();
